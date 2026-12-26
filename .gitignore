@@ -1,0 +1,36 @@
+# Byte-compiled / cache files
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Local database & runtime artifacts
+backend/twiggy_genie.db
+backend/twiggy_genie.db-journal
+backend/twiggy_genie.db-wal
+backend/twiggy_genie.db-shm
+*.sqlite
+*.sqlite3
+*.log
+
+# Environments & secrets
+.env
+.env.*
+!.env.example
+venv/
+.venv/
+env/
+ENV/
+*.egg-info/
+dist/
+build/
+
+# Editors & OS files
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+.idea/
+.DS_Store
+Thumbs.db
