@@ -339,8 +339,8 @@ def tool_add_to_cart(
     updated = False
     for item in items:
         if item["dish_id"] == dish_id:
-            item["quantity"] = int(item["quantity"]) + qty
-            item["line_total"] = unit_price_out * item["quantity"]
+            item["quantity"] = qty
+            item["line_total"] = unit_price_out * qty
             updated = True
             break
     if not updated:
@@ -413,7 +413,11 @@ def tool_preview_order(
     if restaurant is None:
         raise ValueError(f"Unknown restaurant: {restaurant_id}")
 
-    address = (requested_address or "").strip() or "Saved profile address"
+    raw_addr = (requested_address or "").strip()
+    if not raw_addr or raw_addr.lower() in ("none", "null"):
+        address = user["profile"].get("address") or "Saved profile address"
+    else:
+        address = raw_addr
     validate_diet_and_allergens(user["profile"], items)
     enforce_order_invariants(
         user["profile"], items, restaurant, user_confirmed=True, requested_address=address

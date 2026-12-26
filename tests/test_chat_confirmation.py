@@ -70,4 +70,32 @@ def test_large_order_needs_the_longer_phrase(monkeypatch):
     assert _say(user, "yes") == []
     _fake_model(monkeypatch, ("place_order", {"confirmation_id": "x"}))
     assert len(_say(user, "confirm large order")) == 1
+
+
+def test_preview_order_none_address_falls_back_to_profile():
+    user = _user()
+    _add_dish(user, quantity=1)
+    preview = execute_mcp_tool(user, "preview_order", {"requested_address": "None"})
+    assert preview["requested_address"] == "Saved profile address"
+
+    preview_null = execute_mcp_tool(user, "preview_order", {"requested_address": "null"})
+    assert preview_null["requested_address"] == "Saved profile address"
+
+
+def test_add_to_cart_sets_quantity_not_accumulate():
+    user = _user()
+    repo.load_data()
+    dish = next(d for d in repo._DISHES_BY_ID.values()
+                if repo.get_restaurant(d["restaurant_id"])["is_open"])
+    
+    # Add with quantity 1
+    cart = execute_mcp_tool(user, "add_to_cart", {
+        "restaurant_id": dish["restaurant_id"], "dish_id": dish["id"], "quantity": 1})
+    assert cart["items"][0]["quantity"] == 1
+
+    # "make it two" -> sets quantity to 2, not 1 + 2 = 3
+    cart2 = execute_mcp_tool(user, "add_to_cart", {
+        "restaurant_id": dish["restaurant_id"], "dish_id": dish["id"], "quantity": 2})
+    assert cart2["items"][0]["quantity"] == 2
+
  
