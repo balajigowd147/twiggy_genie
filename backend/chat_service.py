@@ -130,7 +130,12 @@ def stream_chat_events(
         f"2. Always show cart preview after modifying cart.\n"
         f"3. When ordering, first call preview_order to get a confirmation_id.\n"
         f"4. Code blocks place_order until the user explicitly says yes in a later message. If subtotal > 2,000 (₹2000), ask again for reconfirmation.\n"
-        f"5. If the request is ambiguous, ask one clear clarifying question.\n"
+        f"5. Act, don't just suggest. If the user names a food, meal or diet, pick the best match, "
+        f"add it with add_to_cart, then say what you added and offer to preview. 'For two' means quantity 2. "
+        f"Ask one question, and add nothing, only when no food, meal or cuisine is given.\n"
+        f"Search only in city {city}. Call get_menu with max_price and diet filters, and try at most "
+        f"3 restaurants. If nothing fits, say so and offer one alternative.\n"
+        f"If the order would exceed ₹2,000, say that it is above ₹2,000 before adding it.\n"
         f"6. Never violate dietary or allergen constraints.\n"
         f"7. For orders above ₹2,000, ask the user to type: {_LARGE_YES}.\n"
         f"8. To remove a dish or clear the cart, call add_to_cart with quantity 0 for each item. "
@@ -174,19 +179,22 @@ def stream_chat_events(
     client = _get_openai_client()
     place_order_called_in_turn = False
 
-    max_turns = 6
+    max_turns = 8
+    replied = False
     for turn in range(max_turns):
         try:
             response = _call_chat_completion(client, messages, openai_tools)
         except Exception as exc:
             err_msg = f"AI model error: {str(exc)}"
             yield _sse("token", {"delta": err_msg})
+            replied = True
             break
 
         choice = response.choices[0]
         message_obj = choice.message
 
         if message_obj.content:
+            replied = replied or bool(message_obj.content.strip())
             yield _sse("token", {"delta": message_obj.content})
             messages.append({"role": "assistant", "content": message_obj.content})
 
@@ -288,6 +296,14 @@ def stream_chat_events(
             })
 
     current_cart = tool_view_cart(user)
+    if not replied:
+        # The model ran out of steps or returned no text: never leave the user with nothing.
+        if current_cart["items"]:
+            lines = "\n".join(f"- **{i['name']}** x {i['quantity']}" for i in current_cart["items"])
+            fallback = f"Your cart now has:\n{lines}\n**Total: ₹{current_cart['subtotal']}**\nShall I preview the order?"
+        else:
+            fallback = "I couldn't finish that search. Which dish or restaurant would you like?"
+        yield _sse("token", {"delta": fallback})
     yield _sse("cart", current_cart)
     yield _sse("done", {
         "status": "completed",
