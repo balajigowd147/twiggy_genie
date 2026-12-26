@@ -26,7 +26,7 @@ _CITY_CENTROIDS_CACHE: dict[str, tuple[float, float]] = {}
 EXACT_MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "search_restaurants",
-        "description": "Search restaurants by city, cuisine, open status, or max price band with sanitized descriptions.",
+        "description": "Search restaurants. Pass 'dish' (for example 'chicken biryani') to get open restaurants that serve it, with matching dishes safe for this user's diet and allergens.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -34,6 +34,8 @@ EXACT_MCP_TOOLS: list[dict[str, Any]] = [
                 "cuisine": {"type": ["string", "null"]},
                 "is_open": {"type": ["boolean", "null"]},
                 "max_price_band": {"type": ["integer", "null"]},
+                "dish": {"type": ["string", "null"]},
+                "max_price": {"type": ["number", "null"]},
             },
         },
     },
@@ -238,16 +240,46 @@ def authenticate_bearer(authorization: str | None) -> dict[str, Any]:
 
 
 def tool_search_restaurants(
-    _user: dict[str, Any],
+    user: dict[str, Any],
     *,
     city: str | None = None,
     cuisine: str | None = None,
     is_open: bool | None = None,
     max_price_band: int | None = None,
+    dish: str | None = None,
+    max_price: float | None = None,
 ) -> list[dict[str, Any]]:
-    return tools_search_restaurants(
-        city=city, cuisine=cuisine, is_open=is_open, max_price_band=max_price_band
-    )
+    if not dish or not dish.strip():
+        return tools_search_restaurants(
+            city=city, cuisine=cuisine, is_open=is_open, max_price_band=max_price_band
+        )
+
+    words = dish.lower().replace("biriyani", "biryani").replace("briyani", "biryani").split()
+    found: list[dict[str, Any]] = []
+    for restaurant in tools_search_restaurants(
+        city=city or user["profile"].get("city"),
+        cuisine=cuisine,
+        is_open=True,
+        max_price_band=max_price_band,
+    ):
+        matches = []
+        for item in tools_get_menu(restaurant_id=restaurant["id"], max_price=max_price):
+            if not all(word in item["name"].lower() for word in words):
+                continue
+            try:
+                validate_diet_and_allergens(user["profile"], [item])
+            except ValueError:
+                continue
+            matches.append({k: item[k] for k in ("id", "name", "price", "veg_type", "spice_level")})
+        if matches:
+            found.append({
+                "id": restaurant["id"],
+                "name": restaurant["name"],
+                "rating": restaurant["rating"],
+                "matching_dishes": matches[:3],
+            })
+    found.sort(key=lambda r: r["rating"], reverse=True)
+    return found[:5]
 
 
 def tool_get_menu(

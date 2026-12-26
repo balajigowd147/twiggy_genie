@@ -39,6 +39,7 @@ REQUIRED_FILES = (
     "tests/test_cart_remove.py",
     "tests/test_chat_reply.py",
     "tests/test_order_and_profile.py",
+    "tests/test_dish_search.py",
     "scripts/verify_submission.py",
 )
 
@@ -64,6 +65,7 @@ ALLOWED_TEST_FILES = {
     "test_cart_remove.py",
     "test_chat_reply.py",
     "test_order_and_profile.py",
+    "test_dish_search.py",
 }
 
 STRAY_SUFFIXES = (".tmp", ".bak", ".orig", ".log", ".swp")
