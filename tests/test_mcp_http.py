@@ -64,12 +64,12 @@ def test_mcp_allergen_block():
     token = res.json()["token"]
     headers = {"Authorization": f"Bearer {token}"}
 
-    # R001 D0001 is "Paneer Butter Masala" which contains dairy
+    # D0053 contains dairy
     res = client.post("/mcp", json={
         "method": "tools/call",
         "params": {
             "name": "add_to_cart",
-            "arguments": {"restaurant_id": "R001", "dish_id": "D0001", "quantity": 1}
+            "arguments": {"restaurant_id": "R003", "dish_id": "D0053", "quantity": 1}
         },
         "id": 4
     }, headers=headers)

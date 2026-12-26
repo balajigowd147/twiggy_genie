@@ -80,12 +80,12 @@ EXACT_MCP_TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "requested_address": {"type": "string"},
+                "requested_address": {"type": ["string", "null"]},
+                "restaurant_id": {"type": ["string", "null"]},
+                "items": {"type": ["array", "null"]},
                 "user_lat": {"type": ["number", "null"]},
                 "user_lng": {"type": ["number", "null"]},
-                "ttl_seconds": {"type": "integer", "minimum": 1, "default": 300},
             },
-            "required": ["requested_address"],
         },
     },
     {
@@ -175,18 +175,23 @@ def compute_distance_travel_minutes(
 VALID_DIETS = {"veg", "jain", "eggetarian", "nonveg", "non-veg"}
 
 
+def _norm_allergen(value: Any) -> str:
+    name = str(value).strip().lower().replace(" ", "_").replace("-", "_")
+    return name[:-1] if name.endswith("s") else name
+
+
 def validate_diet_and_allergens(profile: dict[str, Any], items: list[dict[str, Any]]) -> None:
     diet = str(profile.get("diet", "veg")).strip().lower()
     if diet not in VALID_DIETS:
         raise ValueError(f"Unknown or unsupported diet: {diet}")
 
-    profile_allergens = {str(a).strip().lower() for a in profile.get("allergens", []) if str(a).strip()}
+    profile_allergens = {_norm_allergen(a) for a in profile.get("allergens", []) if str(a).strip()}
 
     for item in items:
         dish_name = str(item.get("name", "Dish"))
         veg_type = str(item.get("veg_type", "veg")).strip().lower()
         jain_friendly = bool(item.get("jain_friendly", False))
-        dish_allergens = {str(a).strip().lower() for a in item.get("allergens", []) if str(a).strip()}
+        dish_allergens = {_norm_allergen(a) for a in item.get("allergens", []) if str(a).strip()}
 
         if diet == "veg":
             if veg_type in ("nonveg", "non-veg", "egg"):
@@ -364,11 +369,40 @@ def tool_add_to_cart(
 def tool_preview_order(
     user: dict[str, Any],
     *,
-    requested_address: str,
+    requested_address: str | None = None,
+    restaurant_id: str | None = None,
+    items: list[Any] | None = None,
+    travel_minutes: float | None = None,  # accepted but ignored: ETA is computed here
     user_lat: float | None = None,
     user_lng: float | None = None,
     ttl_seconds: int = 300,
 ) -> dict[str, Any]:
+    if items:
+        if not restaurant_id:
+            raise ValueError("restaurant_id is required when items are given.")
+        wanted: list[tuple[str, int]] = []
+        for entry in items:
+            if isinstance(entry, str):
+                entry = {"dish_id": entry}
+            if not isinstance(entry, dict):
+                raise ValueError("Invalid item format")
+            dish_id = str(entry.get("dish_id") or entry.get("id"))
+            qty = int(entry.get("quantity", entry.get("qty", 1)))
+            dish = repo.get_dish(dish_id)
+            if qty < 1 or dish is None or str(dish["restaurant_id"]) != str(restaurant_id):
+                raise ValueError(f"Invalid item {dish_id} for restaurant {restaurant_id}")
+            # Check every dish BEFORE the cart is touched.
+            validate_diet_and_allergens(user["profile"], [dish])
+            wanted.append((dish_id, qty))
+        previous = persistence.get_user_cart(user["user_id"])
+        persistence.save_user_cart(user["user_id"], None, [])
+        try:
+            for dish_id, qty in wanted:
+                tool_add_to_cart(user, restaurant_id=restaurant_id, dish_id=dish_id, quantity=qty)
+        except ValueError:
+            persistence.save_user_cart(user["user_id"], previous["restaurant_id"], previous["items"])
+            raise
+
     cart = persistence.get_user_cart(user["user_id"])
     restaurant_id = cart["restaurant_id"]
     items = cart["items"]
@@ -379,43 +413,31 @@ def tool_preview_order(
     if restaurant is None:
         raise ValueError(f"Unknown restaurant: {restaurant_id}")
 
-    if not requested_address or not requested_address.strip():
-        raise ValueError("requested_address is required to preview an order.")
-
+    address = (requested_address or "").strip() or "Saved profile address"
     validate_diet_and_allergens(user["profile"], items)
     enforce_order_invariants(
-        user["profile"],
-        items,
-        restaurant,
-        user_confirmed=True,
-        requested_address=requested_address,
+        user["profile"], items, restaurant, user_confirmed=True, requested_address=address
     )
 
-    subtotal_val = sum(float(i["price"]) * int(i["quantity"]) for i in items)
-    subtotal: int | float = int(subtotal_val) if subtotal_val.is_integer() else subtotal_val
-
+    total = sum(float(i["price"]) * int(i["quantity"]) for i in items)
+    subtotal: int | float = int(total) if total.is_integer() else total
     slowest = max(items, key=lambda i: int(i["prep_minutes"]))
-    prep_minutes = int(slowest["prep_minutes"])
-    distance_km, travel_minutes = compute_distance_travel_minutes(
+    distance_km, minutes = compute_distance_travel_minutes(
         restaurant, user_lat=user_lat, user_lng=user_lng
     )
-    eta_minutes = repo.compute_eta_minutes(
-        restaurant_id, travel_minutes, dish_id=slowest["dish_id"]
-    )
-    requires_reconfirmation = subtotal > RECONFIRMATION_THRESHOLD
 
     preview = persistence.save_preview(
         user_id=user["user_id"],
         restaurant_id=restaurant_id,
         items=items,
         subtotal=subtotal,
-        prep_minutes=prep_minutes,
-        travel_minutes=travel_minutes,
+        prep_minutes=int(slowest["prep_minutes"]),
+        travel_minutes=minutes,
         distance_km=distance_km,
-        eta_minutes=eta_minutes,
-        requested_address=requested_address.strip(),
-        requires_reconfirmation=requires_reconfirmation,
-        ttl_seconds=int(ttl_seconds),
+        eta_minutes=repo.compute_eta_minutes(restaurant_id, minutes, dish_id=slowest["dish_id"]),
+        requested_address=address,
+        requires_reconfirmation=subtotal > RECONFIRMATION_THRESHOLD,
+        ttl_seconds=max(1, min(int(ttl_seconds), 300)),
     )
     preview["restaurant_name"] = restaurant["name"]
     preview["reconfirmation_threshold"] = RECONFIRMATION_THRESHOLD
@@ -568,7 +590,10 @@ def _handle_jsonrpc_message(
         return _jsonrpc_ok(req_id, {})
 
     if method == "tools/list":
-        return _jsonrpc_ok(req_id, {"tools": EXACT_MCP_TOOLS})
+        return _jsonrpc_ok(
+            req_id,
+            {"tools": [{**t, "outputSchema": {"type": "object"}} for t in EXACT_MCP_TOOLS]},
+        )
 
     if method == "tools/call":
         tool_name = params.get("name")
@@ -577,6 +602,8 @@ def _handle_jsonrpc_message(
             return _jsonrpc_error(req_id, -32602, f"Unknown tool: {tool_name}")
         try:
             result = execute_mcp_tool(user, tool_name, arguments)
+            if isinstance(result, list):
+                result = {"results": result}
             return _jsonrpc_ok(
                 req_id,
                 {
@@ -585,7 +612,7 @@ def _handle_jsonrpc_message(
                     "isError": False,
                 },
             )
-        except (ValueError, TypeError, PermissionError) as exc:
+        except (ValueError, TypeError, KeyError, PermissionError) as exc:
             return _jsonrpc_ok(
                 req_id,
                 {
@@ -653,22 +680,10 @@ async def mcp_post(
 
 
 @mcp_router.get("/mcp")
-async def mcp_get(
-    authorization: str | None = Header(default=None),
-    mcp_session_id: str | None = Header(default=None, alias="Mcp-Session-Id"),
-) -> Response:
-    """Streamable HTTP SSE endpoint for server notifications."""
+async def mcp_get(authorization: str | None = Header(default=None)) -> Response:
+    """No server-initiated SSE stream is offered."""
     authenticate_bearer(authorization)
-    session_id = mcp_session_id or f"mcp-{secrets.token_hex(8)}"
-
-    def _keepalive():
-        yield f"event: endpoint\ndata: {json.dumps({'session_id': session_id})}\n\n"
-
-    return StreamingResponse(
-        _keepalive(),
-        media_type="text/event-stream",
-        headers={"Mcp-Session-Id": session_id},
-    )
+    return Response(status_code=405, headers={"Allow": "POST, DELETE"})
 
 
 @mcp_router.delete("/mcp")

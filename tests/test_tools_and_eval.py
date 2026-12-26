@@ -229,7 +229,7 @@ def test_round2_token_mcp_and_lifecycle():
     preview_res = res.json()["result"]
     import ast
     # evaluate string repr of dict
-    preview_dict = ast.literal_eval(content_text)
+    preview_dict = res.json()["result"]["structuredContent"]
     conf_id = preview_dict["confirmation_id"]
 
     # Place order with confirmation_id
@@ -240,8 +240,7 @@ def test_round2_token_mcp_and_lifecycle():
             "params": {
                 "name": "place_order",
                 "arguments": {
-                    "confirmation_id": conf_id,
-                    "user_confirmed": True
+                    "confirmation_id": conf_id
                 }
             },
             "id": 6
@@ -250,9 +249,9 @@ def test_round2_token_mcp_and_lifecycle():
     )
     assert res.status_code == 200
     order_text = res.json()["result"]["content"][0]["text"]
-    order_dict = ast.literal_eval(order_text)
+    order_dict = res.json()["result"]["structuredContent"]
     order_id = order_dict["order_id"]
-    assert order_dict["status_lifecycle"] == "PLACED"
+    assert order_dict["status"] == "PLACED"
 
     # Track order
     res = client.post(
@@ -283,6 +282,5 @@ def test_round2_token_mcp_and_lifecycle():
         headers=headers,
     )
     assert res.status_code == 200
-    cancel_dict = ast.literal_eval(res.json()["result"]["content"][0]["text"])
-    assert cancel_dict["status_lifecycle"] == "CANCELLED"
-
+    cancel_dict = res.json()["result"]["structuredContent"]
+    assert cancel_dict["status"] == "CANCELLED"
