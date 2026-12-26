@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Twiggy Genie - AI Food Delivery Assistant</title>
+    <style>
+        :root {
+            --primary: #ff4757;
+            --primary-hover: #ff6b81;
+            --bg: #0f172a;
+            --card-bg: #1e293b;
+            --border: #334155;
+            --text: #f8fafc;
+            --text-muted: #94a3b8;
+            --success: #22c55e;
+            --error: #ef4444;
+            --accent: #38bdf8;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        body { background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+        
+        header { background: var(--card-bg); border-bottom: 1px solid var(--border); padding: 12px 24px; display: flex; justify-content: space-between; align-items: center; }
+        .logo { font-size: 1.25rem; font-weight: 700; color: var(--primary); display: flex; align-items: center; gap: 8px; }
+        .auth-bar { display: flex; gap: 12px; align-items: center; font-size: 0.9rem; }
+        .auth-bar input, .auth-bar select { background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 6px 12px; border-radius: 6px; }
+        .btn { background: var(--primary); color: white; border: none; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-weight: 600; transition: background 0.2s; }
+        .btn:hover { background: var(--primary-hover); }
+        .btn-secondary { background: var(--border); color: var(--text); }
+        .btn-secondary:hover { background: #475569; }
+
+        .main-container { display: flex; flex: 1; overflow: hidden; }
+        
+        /* Chat Section */
+        .chat-section { flex: 1; display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--bg); }
+        .chat-messages { flex: 1; padding: 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+        .message { max-width: 80%; padding: 12px 16px; border-radius: 12px; line-height: 1.5; font-size: 0.95rem; }
+        .message.user { background: var(--primary); color: white; align-self: flex-end; border-bottom-right-radius: 2px; }
+        .message.assistant { background: var(--card-bg); border: 1px solid var(--border); align-self: flex-start; border-bottom-left-radius: 2px; }
+        
+        .chat-input-area { padding: 16px; background: var(--card-bg); border-top: 1px solid var(--border); display: flex; gap: 12px; }
+        .chat-input-area textarea { flex: 1; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 10px 14px; border-radius: 8px; resize: none; height: 44px; outline: none; }
+        .chat-input-area textarea:focus { border-color: var(--primary); }
+
+        /* Sidebar Panels */
+        .sidebar { width: 380px; background: var(--card-bg); display: flex; flex-direction: column; border-left: 1px solid var(--border); }
+        .panel { flex: 1; display: flex; flex-direction: column; border-bottom: 1px solid var(--border); overflow: hidden; }
+        .panel-header { padding: 12px 16px; background: rgba(0,0,0,0.2); font-weight: 600; font-size: 0.9rem; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+        .panel-body { flex: 1; padding: 12px 16px; overflow-y: auto; font-family: monospace; font-size: 0.85rem; }
+
+        /* Tool Trace */
+        .tool-call-card { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; margin-bottom: 8px; padding: 8px 10px; }
+        .tool-name { color: var(--accent); font-weight: bold; margin-bottom: 4px; display: flex; justify-content: space-between; }
+        .tool-args, .tool-result { color: var(--text-muted); white-space: pre-wrap; word-break: break-all; }
+        .tool-error { color: var(--error); }
+
+        /* Cart View */
+        .cart-item { display: flex; justify-content: space-between; margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px dashed var(--border); font-family: sans-serif; font-size: 0.9rem; }
+        .cart-summary { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border); font-family: sans-serif; font-weight: 600; display: flex; justify-content: space-between; }
+        .badge { background: #334155; padding: 2px 6px; border-radius: 4px; font-size: 0.75rem; color: var(--accent); }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="logo">
+            🍔 Twiggy Genie
+        </div>
+        <div class="auth-bar">
+            <span>Token:</span>
+            <input type="text" id="tokenInput" placeholder="Bearer Token..." style="width: 200px;">
+            <select id="evalDiet">
+                <option value="veg">Veg</option>
+                <option value="nonveg">Non-Veg</option>
+                <option value="jain">Jain</option>
+                <option value="eggetarian">Eggetarian</option>
+            </select>
+            <button class="btn btn-secondary" onclick="generateToken()">Generate Token</button>
+            <button class="btn" onclick="saveToken()">Set Token</button>
+        </div>
+    </header>
+
+    <div class="main-container">
+        <!-- Chat Section -->
+        <div class="chat-section">
+            <div class="chat-messages" id="chatMessages">
+                <div class="message assistant">
+                    Hello! I am Twiggy Genie. Tell me what you'd like to eat (e.g., "order a spicy vegetarian dish under ₹400 in Bengaluru"), and I'll handle it securely using MCP tools!
+                </div>
+            </div>
+            <div class="chat-input-area">
+                <textarea id="messageInput" placeholder="Type your order or message here..." onkeydown="handleKey(event)"></textarea>
+                <button class="btn" onclick="sendMessage()">Send</button>
+            </div>
+        </div>
+
+        <!-- Sidebar: Tool Calls & Live Cart -->
+        <div class="sidebar">
+            <!-- Tool Calls Panel -->
+            <div class="panel" style="flex: 1.2;">
+                <div class="panel-header">
+                    <span>Visible Tool Calls</span>
+                    <span class="badge" id="toolCount">0 calls</span>
+                </div>
+                <div class="panel-body" id="toolTrace">
+                    <div style="color: var(--text-muted); text-align: center; margin-top: 20px;">No tool calls yet.</div>
+                </div>
+            </div>
+
+            <!-- Live Cart Panel -->
+            <div class="panel" style="flex: 1;">
+                <div class="panel-header">
+                    <span>Live Cart</span>
+                    <span class="badge" id="cartRest">Empty</span>
+                </div>
+                <div class="panel-body" id="cartItems" style="font-family: sans-serif;">
+                    <div style="color: var(--text-muted); text-align: center; margin-top: 20px;">Cart is empty.</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let conversationHistory = [];
+        let authToken = localStorage.getItem("twiggy_token") || "";
+        if (authToken) {
+            document.getElementById("tokenInput").value = authToken;
+        }
+
+        function saveToken() {
+            authToken = document.getElementById("tokenInput").value.trim();
+            localStorage.setItem("twiggy_token", authToken);
+            alert("Token saved successfully!");
+        }
+
+        async function generateToken() {
+            const diet = document.getElementById("evalDiet").value;
+            try {
+                const res = await fetch("/api/eval/token", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ diet: diet, city: "Bengaluru", budget: 1000 })
+                });
+                const data = await res.json();
+                if (data.token) {
+                    authToken = data.token;
+                    document.getElementById("tokenInput").value = authToken;
+                    localStorage.setItem("twiggy_token", authToken);
+                    alert("Generated and set eval token!");
+                }
+            } catch (e) {
+                alert("Failed to generate token: " + e.message);
+            }
+        }
+
+        function handleKey(event) {
+            if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                sendMessage();
+            }
+        }
+
+        async function sendMessage() {
+            const input = document.getElementById("messageInput");
+            const text = input.value.trim();
+            if (!text) return;
+            if (!authToken) {
+                alert("Please set or generate an authorization token first.");
+                return;
+            }
+
+            input.value = "";
+            appendMessage(text, "user");
+            conversationHistory.push({ role: "user", content: text });
+
+            // Create assistant message container for streaming
+            const assistantMsgDiv = appendMessage("", "assistant");
+
+            try {
+                const response = await fetch("/api/chat", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "Authorization": `Bearer ${authToken}`
+                    },
+                    body: JSON.stringify({
+                        message: text,
+                        history: conversationHistory.slice(0, -1)
+                    })
+                });
+
+                if (!response.ok) {
+                    const errText = await response.text();
+                    assistantMsgDiv.textContent = `Error: ${response.status} - ${errText}`;
+                    return;
+                }
+
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+                let buffer = "";
+                let fullAssistantReply = "";
+
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    buffer += decoder.decode(value, { stream: true });
+                    
+                    const lines = buffer.split("\n\n");
+                    buffer = lines.pop(); // keep incomplete chunk
+
+                    for (const line of lines) {
+                        if (!line.trim()) continue;
+                        let eventType = "message";
+                        let eventData = {};
+                        
+                        const parts = line.split("\n");
+                        for (const part of parts) {
+                            if (part.startsWith("event: ")) {
+                                eventType = part.substring(7).trim();
+                            } else if (part.startsWith("data: ")) {
+                                try {
+                                    eventData = JSON.parse(part.substring(6).trim());
+                                } catch (e) {}
+                            }
+                        }
+
+                        if (eventType === "token") {
+                            fullAssistantReply += eventData.delta || "";
+                            assistantMsgDiv.textContent = fullAssistantReply;
+                            scrollToBottom();
+                        } else if (eventType === "tool_call") {
+                            addToolCallTrace(eventData.tool, eventData.arguments, null, false);
+                        } else if (eventType === "tool_result") {
+                            updateToolResult(eventData.tool, eventData.result, eventData.is_error);
+                        } else if (eventType === "cart") {
+                            updateCartUI(eventData);
+                        }
+                    }
+                }
+
+                if (fullAssistantReply) {
+                    conversationHistory.push({ role: "assistant", content: fullAssistantReply });
+                }
+            } catch (e) {
+                assistantMsgDiv.textContent = `Network error: ${e.message}`;
+            }
+        }
+
+        function appendMessage(text, sender) {
+            const chatMessages = document.getElementById("chatMessages");
+            const div = document.createElement("div");
+            div.className = `message ${sender}`;
+            div.textContent = text;
+            chatMessages.appendChild(div);
+            scrollToBottom();
+            return div;
+        }
+
+        function scrollToBottom() {
+            const chatMessages = document.getElementById("chatMessages");
+            chatMessages.scrollTop = chatMessages.scrollHeight;
+        }
+
+        let activeToolCallsCount = 0;
+        function addToolCallTrace(toolName, args, result, isError) {
+            activeToolCallsCount++;
+            document.getElementById("toolCount").textContent = `${activeToolCallsCount} calls`;
+            
+            const trace = document.getElementById("toolTrace");
+            if (activeToolCallsCount === 1) trace.innerHTML = ""; // clear initial message
+
+            const card = document.createElement("div");
+            card.className = "tool-call-card";
+            card.id = `tool-call-${activeToolCallsCount}`;
+            card.innerHTML = `
+                <div class="tool-name"><span>🔧 ${toolName}</span><span>⏱️ ...</span></div>
+                <div class="tool-args">args: ${JSON.stringify(args, null, 2)}</div>
+                <div class="tool-result" id="result-${activeToolCallsCount}">result: (pending...)</div>
+            `;
+            trace.appendChild(card);
+            trace.scrollTop = trace.scrollHeight;
+            card.dataset.callIndex = activeToolCallsCount;
+        }
+
+        function updateToolResult(toolName, result, isError) {
+            const trace = document.getElementById("toolTrace");
+            const cards = trace.getElementsByClassName("tool-call-card");
+            // find latest card matching toolName
+            for (let i = cards.length - 1; i >= 0; i--) {
+                const card = cards[i];
+                if (card.innerHTML.includes(toolName) && card.innerHTML.includes("(pending...)")) {
+                    const resDiv = card.querySelector(".tool-result");
+                    resDiv.textContent = `result: ${JSON.stringify(result, null, 2)}`;
+                    if (isError) resDiv.classList.add("tool-error");
+                    break;
+                }
+            }
+        }
+
+        function updateCartUI(cart) {
+            const cartRest = document.getElementById("cartRest");
+            const cartItems = document.getElementById("cartItems");
+            
+            cartRest.textContent = cart.restaurant_name || (cart.restaurant_id ? cart.restaurant_id : "Empty");
+            
+            if (!cart.items || cart.items.length === 0) {
+                cartItems.innerHTML = `<div style="color: var(--text-muted); text-align: center; margin-top: 20px;">Cart is empty.</div>`;
+                return;
+            }
+
+            let html = "";
+            for (const item of cart.items) {
+                html += `
+                    <div class="cart-item">
+                        <div>
+                            <strong>${item.name || item.dish_id}</strong><br>
+                            <small style="color: var(--text-muted);">Qty: ${item.quantity} × ₹${item.price}</small>
+                        </div>
+                        <div>₹${item.line_total || (item.quantity * item.price)}</div>
+                    </div>
+                `;
+            }
+            html += `
+                <div class="cart-summary">
+                    <span>Subtotal:</span>
+                    <span>₹${cart.subtotal}</span>
+                </div>
+            `;
+            if (cart.requires_reconfirmation) {
+                html += `<div style="margin-top: 8px; color: var(--error); font-size: 0.8rem; font-weight: bold;">⚠️ Subtotal > ₹2,000 (Requires Reconfirmation)</div>`;
+            }
+            cartItems.innerHTML = html;
+        }
+    </script>
+</body>
+</html>

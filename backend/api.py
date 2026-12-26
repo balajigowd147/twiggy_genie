@@ -1,10 +1,10 @@
-"""FastAPI web service exposing Twiggy Genie REST endpoints, web UI, and mcp_router."""
+"""FastAPI web service exposing Twiggy Genie REST endpoints, chat streaming, web UI, and mcp_router."""
 
 from __future__ import annotations
 
 from typing import Any
 from fastapi import FastAPI, HTTPException, Header
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 from pathlib import Path
 
@@ -16,7 +16,8 @@ from backend.tools import (
 )
 from backend.security import route_prompt_score
 from backend import repo, persistence
-from backend.mcp_server import mcp_router
+from backend.mcp_server import mcp_router, authenticate_bearer
+from backend.chat_service import stream_chat_events
 
 app = FastAPI(title="Twiggy Genie API - Production")
 
@@ -30,6 +31,15 @@ class TokenRequest(BaseModel):
     allergens: list[str] | str = []
     city: str = "Bengaluru"
     budget: float | int = 500
+
+
+class ChatRequest(BaseModel):
+    message: str
+    history: list[dict[str, Any]] | None = None
+    score: float = 85.0
+    requested_address: str | None = None
+    user_confirmed: bool = False
+    user_reconfirmed: bool = False
 
 
 @app.post("/api/eval/token")
@@ -46,9 +56,26 @@ def api_eval_token(req: TokenRequest) -> dict[str, Any]:
     return res
 
 
+@app.post("/api/chat")
+def api_chat(req: ChatRequest, authorization: str | None = Header(default=None)) -> StreamingResponse:
+    user = authenticate_bearer(authorization)
+    return StreamingResponse(
+        stream_chat_events(
+            user,
+            message=req.message,
+            history=req.history,
+            score=req.score,
+            requested_address=req.requested_address,
+            user_confirmed=req.user_confirmed,
+            user_reconfirmed=req.user_reconfirmed,
+        ),
+        media_type="text/event-stream",
+    )
+
+
 @app.get("/", response_class=HTMLResponse)
 def serve_web_ui():
-    index_path = _PROJECT_ROOT / "genie" / "index.html"
+    index_path = _PROJECT_ROOT / "web" / "index.html"
     if index_path.exists():
         return index_path.read_text(encoding="utf-8")
     return "<h1>Twiggy Genie Web UI</h1>"

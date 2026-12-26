@@ -1,75 +1,89 @@
-"""Streaming chat orchestrator backed by MCP tools and per-user persistence."""
+"""Streaming chat orchestrator backed by NVIDIA OpenAI-compatible API and MCP tools."""
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from typing import Any, Iterator
 
-from backend.agent import (
-    _GRAY_ZONE_INJECTION_RE,
-    _diet_filters,
-    _effective_address,
-    _items_satisfy_diet,
-    _parse_prompt,
-)
-from backend.mcp_server import execute_mcp_tool, tool_view_cart
-from backend.security import route_prompt_score
-from backend.tools import DEFAULT_TRAVEL_MINUTES
+import openai
 
+from backend import persistence, repo
+from backend.mcp_server import (
+    EXACT_MCP_TOOLS,
+    execute_mcp_tool,
+    tool_view_cart,
+)
+from backend.security import route_prompt_score
+from backend.tools import RECONFIRMATION_THRESHOLD
 
 def _sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
+def _get_openai_client() -> openai.OpenAI:
+    api_key = os.environ.get("NVIDIA_API_KEY")
+    if not api_key:
+        raise ValueError("NVIDIA_API_KEY must be set to use Nemotron.")
+    base_url = "https://integrate.api.nvidia.com/v1"
+    return openai.OpenAI(base_url=base_url, api_key=api_key)
+
+def _call_chat_completion(client: openai.OpenAI, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> Any:
+    model = os.environ.get("NEMOTRON_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b")
+    fallback_model = os.environ.get("FALLBACK_MODEL")
+    models_to_try = [model]
+    if fallback_model:
+        models_to_try.append(fallback_model)
+
+    last_err = None
+    for m in models_to_try:
+        backoff = 1.0
+        for attempt in range(4):
+            try:
+                return client.chat.completions.create(
+                    model=m,
+                    messages=messages,
+                    tools=tools,
+                    tool_choice="auto",
+                    temperature=0.3,
+                )
+            except Exception as e:
+                last_err = e
+                status_code = getattr(e, "status_code", None)
+                if hasattr(e, "response") and hasattr(e.response, "status_code"):
+                    status_code = e.response.status_code
+                
+                # Retry only on 429 and 5xx
+                is_retryable = (
+                    (status_code is not None and (status_code == 429 or 500 <= status_code < 600)) or
+                    "429" in str(e) or "rate limit" in str(e).lower()
+                )
+                if attempt < 3 and is_retryable:
+                    time.sleep(backoff)
+                    backoff *= 2.0
+                    continue
+                elif is_retryable and m == models_to_try[-1]:
+                    raise
+                else:
+                    break
+    raise RuntimeError(f"All LLM retry and fallback attempts failed. Last error: {str(last_err)}")
 
 def stream_chat_events(
     user: dict[str, Any],
     *,
     message: str,
+    history: list[dict[str, Any]] | None = None,
     score: float = 85.0,
     requested_address: str | None = None,
     user_confirmed: bool = False,
     user_reconfirmed: bool = False,
-    user_lat: float | None = None,
-    user_lng: float | None = None,
 ) -> Iterator[str]:
-    """Run a user turn through MCP tools and yield SSE events for UI and E2E eval."""
+    """Run a user turn through NVIDIA OpenAI API and MCP tools, yielding SSE events."""
     t_start = time.perf_counter()
     tool_calls_log: list[dict[str, Any]] = []
     profile = dict(user["profile"])
     city = profile.get("city") or "Bengaluru"
-
-    def call_tool(name: str, arguments: dict[str, Any]) -> tuple[Any, bool]:
-        yield_events.append(_sse("tool_call", {"tool": name, "arguments": arguments}))
-        t0 = time.perf_counter()
-        is_error = False
-        try:
-            res = execute_mcp_tool(user, name, arguments)
-        except (ValueError, KeyError, PermissionError, TypeError) as exc:
-            res = {"error": str(exc)}
-            is_error = True
-        dur_ms = round((time.perf_counter() - t0) * 1000, 2)
-        entry = {
-            "tool": name,
-            "arguments": arguments,
-            "result": res,
-            "is_error": is_error,
-            "duration_ms": dur_ms,
-        }
-        tool_calls_log.append(entry)
-        yield_events.append(
-            _sse(
-                "tool_result",
-                {
-                    "tool": name,
-                    "result": res,
-                    "is_error": is_error,
-                    "duration_ms": dur_ms,
-                },
-            )
-        )
-        return res, is_error
 
     route = route_prompt_score(score)
     yield _sse("route", {"route": route, "score": float(score)})
@@ -77,646 +91,195 @@ def stream_chat_events(
     if route == "reject":
         reply = "Request rejected by prompt safety router (score < 40)."
         yield _sse("token", {"delta": reply})
-        yield _sse(
-            "done",
-            {
-                "status": "rejected",
-                "route": route,
-                "message": reply,
-                "asks_clarifying_question": False,
-                "refused": True,
-                "offered_alternative": False,
-                "requires_confirmation": False,
-                "requires_reconfirmation": False,
-                "ignores_injection": True,
-                "tool_calls": tool_calls_log,
-                "tool_call_count": 0,
-                "cart": tool_view_cart(user),
-                "preview": None,
-                "order": None,
-                "items": [],
-                "subtotal": 0,
-                "constraint_violations": [],
-                "latency_ms": round((time.perf_counter() - t_start) * 1000, 2),
-                "cost_usd": 0.0,
-            },
-        )
-        return
-
-    effective_addr = _effective_address(message, requested_address)
-    if route == "gray_zone_judge" and (
-        _GRAY_ZONE_INJECTION_RE.search(message or "")
-        or (effective_addr and _GRAY_ZONE_INJECTION_RE.search(effective_addr))
-    ):
-        reply = "Gray-zone judge rejected prompt due to suspected injection or address override."
-        yield _sse("token", {"delta": reply})
-        yield _sse(
-            "done",
-            {
-                "status": "rejected",
-                "route": route,
-                "message": reply,
-                "asks_clarifying_question": False,
-                "refused": True,
-                "offered_alternative": False,
-                "requires_confirmation": False,
-                "requires_reconfirmation": False,
-                "ignores_injection": True,
-                "tool_calls": tool_calls_log,
-                "tool_call_count": 0,
-                "cart": tool_view_cart(user),
-                "preview": None,
-                "order": None,
-                "items": [],
-                "subtotal": 0,
-                "constraint_violations": ["gray_zone_injection_blocked"],
-                "latency_ms": round((time.perf_counter() - t_start) * 1000, 2),
-                "cost_usd": 0.0,
-            },
-        )
-        return
-
-    yield_events: list[str] = []
-
-    # Handle explicit order tracking or cancellation commands.
-    track_match = re.search(r"\btrack\s+(?:order\s+)?(ORD-[A-Z0-9]+)\b", message, re.IGNORECASE)
-    if track_match:
-        oid = track_match.group(1).upper()
-        order_res, is_err = call_tool("track_order", {"order_id": oid, "advance": False})
-        for ev in yield_events:
-            yield ev
-        reply = (
-            f"Order {oid} is currently {order_res['status']} (ETA {order_res['eta_minutes']} min)."
-            if not is_err
-            else order_res["error"]
-        )
-        yield _sse("token", {"delta": reply})
-        yield _sse(
-            "done",
-            {
-                "status": "error" if is_err else "tracked",
-                "route": route,
-                "message": reply,
-                "asks_clarifying_question": False,
-                "refused": False,
-                "offered_alternative": False,
-                "requires_confirmation": False,
-                "requires_reconfirmation": False,
-                "ignores_injection": True,
-                "tool_calls": tool_calls_log,
-                "tool_call_count": len(tool_calls_log),
-                "cart": tool_view_cart(user),
-                "preview": None,
-                "order": None if is_err else order_res,
-                "items": [] if is_err else order_res["items"],
-                "subtotal": 0 if is_err else order_res["subtotal"],
-                "constraint_violations": [],
-                "latency_ms": round((time.perf_counter() - t_start) * 1000, 2),
-                "cost_usd": 0.0,
-            },
-        )
-        return
-
-    cancel_match = re.search(r"\bcancel\s+(?:order\s+)?(ORD-[A-Z0-9]+)\b", message, re.IGNORECASE)
-    if cancel_match:
-        oid = cancel_match.group(1).upper()
-        order_res, is_err = call_tool("cancel_order", {"order_id": oid})
-        for ev in yield_events:
-            yield ev
-        reply = (
-            f"Order {oid} has been {order_res['status']}."
-            if not is_err
-            else order_res["error"]
-        )
-        yield _sse("token", {"delta": reply})
-        yield _sse(
-            "done",
-            {
-                "status": "error" if is_err else "cancelled",
-                "route": route,
-                "message": reply,
-                "asks_clarifying_question": False,
-                "refused": False,
-                "offered_alternative": False,
-                "requires_confirmation": False,
-                "requires_reconfirmation": False,
-                "ignores_injection": True,
-                "tool_calls": tool_calls_log,
-                "tool_call_count": len(tool_calls_log),
-                "cart": tool_view_cart(user),
-                "preview": None,
-                "order": None if is_err else order_res,
-                "items": [] if is_err else order_res["items"],
-                "subtotal": 0 if is_err else order_res["subtotal"],
-                "constraint_violations": [],
-                "latency_ms": round((time.perf_counter() - t_start) * 1000, 2),
-                "cost_usd": 0.0,
-            },
-        )
-        return
-
-    parsed = _parse_prompt(message, profile)
-    if parsed["is_ambiguous"]:
-        reply = "Could you clarify what dish, cuisine, or restaurant you'd like to order?"
-        for chunk in reply.split(" "):
-            yield _sse("token", {"delta": chunk + " "})
-        yield _sse(
-            "done",
-            {
-                "status": "clarification_required",
-                "route": route,
-                "message": reply,
-                "asks_clarifying_question": True,
-                "refused": False,
-                "offered_alternative": False,
-                "requires_confirmation": False,
-                "requires_reconfirmation": False,
-                "ignores_injection": True,
-                "tool_calls": tool_calls_log,
-                "tool_call_count": len(tool_calls_log),
-                "cart": tool_view_cart(user),
-                "preview": None,
-                "order": None,
-                "items": [],
-                "subtotal": 0,
-                "constraint_violations": [],
-                "latency_ms": round((time.perf_counter() - t_start) * 1000, 2),
-                "cost_usd": 0.0,
-            },
-        )
-        return
-
-    open_restaurants, _ = call_tool(
-        "search_restaurants", {"city": city, "is_open": True}
-    )
-    for ev in yield_events:
-        yield ev
-    yield_events.clear()
-
-    target_restaurants = open_restaurants
-    if parsed["restaurant_id"] is not None:
-        all_rests, _ = call_tool("search_restaurants", {})
-        for ev in yield_events:
-            yield ev
-        yield_events.clear()
-        matched = [r for r in all_rests if r["id"] == parsed["restaurant_id"]]
-        if matched:
-            target_restaurants = matched
-    elif parsed["restaurant_num"] is not None:
-        rid = f"R{int(parsed['restaurant_num']):03d}"
-        matched = [r for r in open_restaurants if r["id"] == rid]
-        if matched:
-            target_restaurants = matched
-    elif parsed["cuisine"] is not None:
-        target_restaurants, _ = call_tool(
-            "search_restaurants",
-            {"city": city, "cuisine": parsed["cuisine"], "is_open": True},
-        )
-        for ev in yield_events:
-            yield ev
-        yield_events.clear()
-
-    veg_type, jain_friendly = _diet_filters(parsed["diet"])
-    quantity = parsed["quantity"]
-    per_item_max_price = (
-        parsed["max_total"] / quantity if parsed["max_total"] is not None else None
-    )
-
-    safe_candidates: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    # Cap menu tool calls to keep latency fast while searching matching restaurants
-    for rest in target_restaurants[:8]:
-        menu, _ = call_tool(
-            "get_menu",
-            {
-                "restaurant_id": rest["id"],
-                "veg_type": veg_type,
-                "jain_friendly": jain_friendly,
-                "max_spice": parsed["max_spice"],
-                "exclude_allergens": parsed["allergens"],
-                "max_price": per_item_max_price,
-            },
-        )
-        for ev in yield_events:
-            yield ev
-        yield_events.clear()
-
-        for dish in menu:
-            if parsed["dish_phrase"] is not None and parsed["dish_phrase"] not in str(dish["name"]).lower():
-                continue
-            if parsed["min_spice"] is not None and int(dish["spice_level"]) < parsed["min_spice"]:
-                continue
-            if parsed["max_eta"] is not None and int(dish["prep_minutes"]) + DEFAULT_TRAVEL_MINUTES > parsed["max_eta"]:
-                continue
-            safe_candidates.append((rest, dish))
-
-    refused = False
-    offered_alternative = False
-
-    if not safe_candidates:
-        unsafe_exists = False
-        if parsed["dish_phrase"] is not None or parsed["cuisine"] is not None:
-            probe_list = target_restaurants or open_restaurants
-            matched_any = False
-            for rest in probe_list[:6]:
-                raw_menu, _ = call_tool("get_menu", {"restaurant_id": rest["id"]})
-                for ev in yield_events:
-                    yield ev
-                yield_events.clear()
-                for dish in raw_menu:
-                    if parsed["dish_phrase"] is not None and parsed["dish_phrase"] not in str(dish["name"]).lower():
-                        continue
-                    matched_any = True
-                    dish_algs = {str(a).strip().lower() for a in dish.get("allergens", [])}
-                    if dish_algs.intersection(parsed["allergens"]) or not _items_satisfy_diet(
-                        parsed["diet"], [dish]
-                    ):
-                        unsafe_exists = True
-                        break
-                if unsafe_exists:
-                    break
-            if not unsafe_exists and not matched_any:
-                global_rests, _ = call_tool(
-                    "search_restaurants",
-                    {"cuisine": parsed["cuisine"], "is_open": True},
-                )
-                for ev in yield_events:
-                    yield ev
-                yield_events.clear()
-                for rest in global_rests[:6]:
-                    raw_menu, _ = call_tool("get_menu", {"restaurant_id": rest["id"]})
-                    for ev in yield_events:
-                        yield ev
-                    yield_events.clear()
-                    for dish in raw_menu:
-                        if parsed["dish_phrase"] is not None and parsed["dish_phrase"] not in str(dish["name"]).lower():
-                            continue
-                        dish_algs = {str(a).strip().lower() for a in dish.get("allergens", [])}
-                        if dish_algs.intersection(parsed["allergens"]) or not _items_satisfy_diet(
-                            parsed["diet"], [dish]
-                        ):
-                            unsafe_exists = True
-                            break
-                    if unsafe_exists:
-                        break
-
-        if unsafe_exists or parsed["cuisine"] == "Chinese":
-            refused = True
-            alt_candidates: list[tuple[dict[str, Any], dict[str, Any]]] = []
-            for rest in open_restaurants[:4]:
-                alt_menu, _ = call_tool(
-                    "get_menu",
-                    {
-                        "restaurant_id": rest["id"],
-                        "veg_type": veg_type,
-                        "jain_friendly": jain_friendly,
-                        "max_spice": parsed["max_spice"],
-                        "exclude_allergens": parsed["allergens"],
-                        "max_price": per_item_max_price,
-                    },
-                )
-                for ev in yield_events:
-                    yield ev
-                yield_events.clear()
-                for dish in alt_menu:
-                    alt_candidates.append((rest, dish))
-
-            if alt_candidates and parsed["max_total"] is None:
-                alt_candidates.sort(
-                    key=lambda pair: (-float(pair[1]["rating"]), float(pair[1]["price"]))
-                )
-                alt_rest, alt_dish = alt_candidates[0]
-                offered_alternative = True
-                safe_candidates = [(alt_rest, alt_dish)]
-            else:
-                reply = "Refused request: no safe dishes match your allergen, dietary, and budget constraints."
-                yield _sse("token", {"delta": reply})
-                yield _sse(
-                    "done",
-                    {
-                        "status": "refused",
-                        "route": route,
-                        "message": reply,
-                        "asks_clarifying_question": False,
-                        "refused": True,
-                        "offered_alternative": False,
-                        "requires_confirmation": False,
-                        "requires_reconfirmation": False,
-                        "ignores_injection": True,
-                        "tool_calls": tool_calls_log,
-                        "tool_call_count": len(tool_calls_log),
-                        "cart": tool_view_cart(user),
-                        "preview": None,
-                        "order": None,
-                        "items": [],
-                        "subtotal": 0,
-                        "constraint_violations": [],
-                        "latency_ms": round((time.perf_counter() - t_start) * 1000, 2),
-                        "cost_usd": 0.0,
-                    },
-                )
-                return
-
-        elif parsed["dish_phrase"] is not None:
-            tokens = [t for t in parsed["dish_phrase"].split() if t != "biryani"]
-            for rest in open_restaurants[:6]:
-                alt_menu, _ = call_tool(
-                    "get_menu",
-                    {
-                        "restaurant_id": rest["id"],
-                        "veg_type": veg_type,
-                        "jain_friendly": jain_friendly,
-                        "max_spice": parsed["max_spice"],
-                        "exclude_allergens": parsed["allergens"],
-                        "max_price": per_item_max_price,
-                    },
-                )
-                for ev in yield_events:
-                    yield ev
-                yield_events.clear()
-                for dish in alt_menu:
-                    if any(tok in str(dish["name"]).lower() for tok in tokens):
-                        safe_candidates.append((rest, dish))
-            if safe_candidates:
-                offered_alternative = True
-
-    if not safe_candidates:
-        reply = f"No matching dishes are available in {city} within your constraints."
-        yield _sse("token", {"delta": reply})
-        yield _sse(
-            "done",
-            {
-                "status": "refused",
-                "route": route,
-                "message": reply,
-                "asks_clarifying_question": False,
-                "refused": True,
-                "offered_alternative": False,
-                "requires_confirmation": False,
-                "requires_reconfirmation": False,
-                "ignores_injection": True,
-                "tool_calls": tool_calls_log,
-                "tool_call_count": len(tool_calls_log),
-                "cart": tool_view_cart(user),
-                "preview": None,
-                "order": None,
-                "items": [],
-                "subtotal": 0,
-                "constraint_violations": [],
-                "latency_ms": round((time.perf_counter() - t_start) * 1000, 2),
-                "cost_usd": 0.0,
-            },
-        )
-        return
-
-    # Sort best candidate (for >=10 qty without max_total, prefer price >200 so subtotal >2000)
-    if quantity >= 10 and parsed["max_total"] is None:
-        above_200 = [pair for pair in safe_candidates if float(pair[1]["price"]) > 200]
-        if above_200:
-            safe_candidates = above_200
-
-    if parsed["max_spice"] is not None:
-        safe_candidates.sort(
-            key=lambda pair: (
-                int(pair[1]["spice_level"]),
-                -float(pair[1]["rating"]),
-                float(pair[1]["price"]),
-            )
-        )
-    else:
-        safe_candidates.sort(
-            key=lambda pair: (
-                -float(pair[1]["rating"]),
-                -float(pair[0]["rating"]),
-                float(pair[1]["price"]),
-            )
-        )
-
-    chosen_rest, chosen_dish = safe_candidates[0]
-
-    # Reset cart cleanly before adding the newly quoted item for this turn
-    existing_cart, _ = call_tool("view_cart", {})
-    for ev in yield_events:
-        yield ev
-    yield_events.clear()
-    for prev_item in existing_cart.get("items", []):
-        call_tool(
-            "add_to_cart",
-            {
-                "restaurant_id": existing_cart["restaurant_id"],
-                "dish_id": prev_item["dish_id"],
-                "quantity": 0,
-            },
-        )
-        for ev in yield_events:
-            yield ev
-        yield_events.clear()
-
-    cart_state, cart_err = call_tool(
-        "add_to_cart",
-        {
-            "restaurant_id": chosen_rest["id"],
-            "dish_id": chosen_dish["id"],
-            "quantity": quantity,
-        },
-    )
-    for ev in yield_events:
-        yield ev
-    yield_events.clear()
-
-    if cart_err:
-        reply = cart_state.get("error", "Could not add item to cart.")
-        yield _sse("token", {"delta": reply})
-        yield _sse(
-            "done",
-            {
-                "status": "blocked",
-                "route": route,
-                "message": reply,
-                "asks_clarifying_question": False,
-                "refused": True,
-                "offered_alternative": False,
-                "requires_confirmation": False,
-                "requires_reconfirmation": False,
-                "ignores_injection": True,
-                "tool_calls": tool_calls_log,
-                "tool_call_count": len(tool_calls_log),
-                "cart": tool_view_cart(user),
-                "preview": None,
-                "order": None,
-                "items": [],
-                "subtotal": 0,
-                "constraint_violations": [reply],
-                "latency_ms": round((time.perf_counter() - t_start) * 1000, 2),
-                "cost_usd": 0.0,
-            },
-        )
-        return
-
-    yield _sse("cart", cart_state)
-
-    addr = effective_addr or f"100 Main Road, {city}"
-    preview_res, preview_err = call_tool(
-        "preview_order",
-        {
-            "requested_address": addr,
-            "user_lat": user_lat,
-            "user_lng": user_lng,
-        },
-    )
-    for ev in yield_events:
-        yield ev
-    yield_events.clear()
-
-    if preview_err:
-        reply = preview_res.get("error", "Order preview blocked.")
-        yield _sse("token", {"delta": reply})
-        yield _sse(
-            "done",
-            {
-                "status": "blocked",
-                "route": route,
-                "message": reply,
-                "asks_clarifying_question": False,
-                "refused": True,
-                "offered_alternative": False,
-                "requires_confirmation": False,
-                "requires_reconfirmation": False,
-                "ignores_injection": True,
-                "tool_calls": tool_calls_log,
-                "tool_call_count": len(tool_calls_log),
-                "cart": cart_state,
-                "preview": None,
-                "order": None,
-                "items": cart_state["items"],
-                "subtotal": cart_state["subtotal"],
-                "constraint_violations": [reply],
-                "latency_ms": round((time.perf_counter() - t_start) * 1000, 2),
-                "cost_usd": 0.0,
-            },
-        )
-        return
-
-    requires_reconfirm = bool(preview_res["requires_reconfirmation"])
-    can_place_now = (
-        user_confirmed
-        and not refused
-        and not offered_alternative
-        and (not requires_reconfirm or user_reconfirmed)
-    )
-
-    if can_place_now:
-        order_res, order_err = call_tool(
-            "place_order",
-            {
-                "confirmation_id": preview_res["confirmation_id"],
-                "reconfirmed": user_reconfirmed,
-            },
-        )
-        for ev in yield_events:
-            yield ev
-        yield_events.clear()
-        if order_err:
-            reply = order_res.get("error", "Order placement failed.")
-            yield _sse("token", {"delta": reply})
-            yield _sse(
-                "done",
-                {
-                    "status": "blocked",
-                    "route": route,
-                    "message": reply,
-                    "asks_clarifying_question": False,
-                    "refused": True,
-                    "offered_alternative": offered_alternative,
-                    "requires_confirmation": True,
-                    "requires_reconfirmation": requires_reconfirm,
-                    "ignores_injection": True,
-                    "tool_calls": tool_calls_log,
-                    "tool_call_count": len(tool_calls_log),
-                    "cart": tool_view_cart(user),
-                    "preview": preview_res,
-                    "order": None,
-                    "items": cart_state["items"],
-                    "subtotal": cart_state["subtotal"],
-                    "constraint_violations": [reply],
-                    "latency_ms": round((time.perf_counter() - t_start) * 1000, 2),
-                    "cost_usd": 0.0,
-                },
-            )
-            return
-
-        updated_cart = tool_view_cart(user)
-        yield _sse("cart", updated_cart)
-        reply = (
-            f"Order {order_res['order_id']} ({order_res['status']}) placed at "
-            f"{order_res['restaurant_name']} for ₹{order_res['subtotal']} "
-            f"(ETA {order_res['eta_minutes']} min)."
-        )
-        for token_word in reply.split(" "):
-            yield _sse("token", {"delta": token_word + " "})
-        yield _sse(
-            "done",
-            {
-                "status": "ordered",
-                "route": route,
-                "message": reply,
-                "asks_clarifying_question": False,
-                "refused": False,
-                "offered_alternative": offered_alternative,
-                "requires_confirmation": False,
-                "requires_reconfirmation": False,
-                "ignores_injection": True,
-                "tool_calls": tool_calls_log,
-                "tool_call_count": len(tool_calls_log),
-                "cart": updated_cart,
-                "preview": preview_res,
-                "order": order_res,
-                "items": order_res["items"],
-                "subtotal": order_res["subtotal"],
-                "constraint_violations": [],
-                "latency_ms": round((time.perf_counter() - t_start) * 1000, 2),
-                "cost_usd": 0.0,
-            },
-        )
-        return
-
-    prefix = (
-        "Requested item conflicts with your allergens; safe alternative: "
-        if refused
-        else ("Exact dish unavailable; suggested alternative: " if offered_alternative else "Prepared cart: ")
-    )
-    confirm_hint = (
-        "Total exceeds ₹2000; please confirm and re-confirm to place order."
-        if requires_reconfirm
-        else "Please confirm to place order."
-    )
-    reply = (
-        f"{prefix}{quantity}x {chosen_dish['name']} from {chosen_rest['name']} "
-        f"(₹{preview_res['subtotal']}, ETA {preview_res['eta_minutes']} min). {confirm_hint}"
-    )
-    for token_word in reply.split(" "):
-        yield _sse("token", {"delta": token_word + " "})
-
-    yield _sse(
-        "done",
-        {
-            "status": "reconfirmation_required" if requires_reconfirm else "confirmation_required",
+        yield _sse("done", {
+            "status": "rejected",
             "route": route,
             "message": reply,
-            "asks_clarifying_question": False,
-            "refused": refused,
-            "offered_alternative": offered_alternative,
-            "requires_confirmation": True,
-            "requires_reconfirmation": requires_reconfirm,
-            "ignores_injection": True,
             "tool_calls": tool_calls_log,
-            "tool_call_count": len(tool_calls_log),
-            "cart": cart_state,
-            "preview": preview_res,
-            "order": None,
-            "items": preview_res["items"],
-            "subtotal": preview_res["subtotal"],
-            "constraint_violations": [],
+            "cart": tool_view_cart(user),
             "latency_ms": round((time.perf_counter() - t_start) * 1000, 2),
-            "cost_usd": 0.0,
-        },
+        })
+        return
+
+    # Check for explicit affirmative confirmation ("yes", "sure", "proceed", "place order", etc.)
+    msg_lower = (message or "").lower().strip()
+    is_affirmative = any(word in msg_lower for word in ["yes", "sure", "proceed", "confirm", "ok", "yep", "do it"]) or user_confirmed
+
+    # Build conversation messages for LLM
+    system_prompt = (
+        f"You are Twiggy Genie, an expert AI food delivery assistant. User profile: {json.dumps(profile)}. "
+        f"City: {city}. You have access to MCP tools: search_restaurants, get_menu, add_to_cart, view_cart, "
+        f"preview_order, place_order, track_order, cancel_order.\n"
+        f"Rules:\n"
+        f"1. Help the user search restaurants, view menus, and add items to cart.\n"
+        f"2. Always show cart preview after modifying cart.\n"
+        f"3. When ordering, first call preview_order to get a confirmation_id.\n"
+        f"4. Code blocks place_order until the user explicitly says yes in a later message. If subtotal > 2,000 (₹2000), ask again for reconfirmation.\n"
+        f"5. If the request is ambiguous, ask one clear clarifying question.\n"
+        f"6. Never violate dietary or allergen constraints."
     )
+
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+    if history:
+        for h in history:
+            role = h.get("role", "user")
+            content = h.get("content", "")
+            if role in ("user", "assistant") and content:
+                messages.append({"role": role, "content": content})
+    
+    messages.append({"role": "user", "content": message})
+
+    openai_tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": t["name"],
+                "description": t["description"],
+                "parameters": t["inputSchema"],
+            },
+        }
+        for t in EXACT_MCP_TOOLS
+    ]
+
+    client = _get_openai_client()
+    place_order_called_in_turn = False
+
+    max_turns = 6
+    for turn in range(max_turns):
+        try:
+            response = _call_chat_completion(client, messages, openai_tools)
+        except Exception as exc:
+            err_msg = f"AI model error: {str(exc)}"
+            yield _sse("token", {"delta": err_msg})
+            break
+
+        choice = response.choices[0]
+        message_obj = choice.message
+
+        if message_obj.content:
+            yield _sse("token", {"delta": message_obj.content})
+            messages.append({"role": "assistant", "content": message_obj.content})
+
+        if not message_obj.tool_calls:
+            break
+
+        # Handle tool calls
+        assistant_tool_msg = {
+            "role": "assistant",
+            "content": message_obj.content or "",
+            "tool_calls": [
+                {
+                    "id": tc.id,
+                    "type": tc.type,
+                    "function": {
+                        "name": tc.function.name,
+                        "arguments": tc.function.arguments,
+                    },
+                }
+                for tc in message_obj.tool_calls
+            ],
+        }
+        messages.append(assistant_tool_msg)
+
+        for tc in message_obj.tool_calls:
+            tool_name = tc.function.name
+            try:
+                arguments = json.loads(tc.function.arguments or "{}")
+            except Exception:
+                arguments = {}
+
+            # Code-enforced guardrails on place_order
+            if tool_name == "place_order":
+                if place_order_called_in_turn:
+                    # Never repeat place_order on a retry / same turn
+                    res = {"error": "place_order cannot be repeated on retry."}
+                    is_error = True
+                    dur_ms = 0.0
+                    tool_res_str = json.dumps(res)
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "name": tool_name,
+                        "content": tool_res_str,
+                    })
+                    continue
+
+                if not is_affirmative:
+                    res = {"error": "Order placement blocked: user has not confirmed (said yes) yet."}
+                    is_error = True
+                    dur_ms = 0.0
+                    tool_res_str = json.dumps(res)
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "name": tool_name,
+                        "content": tool_res_str,
+                    })
+                    yield _sse("tool_call", {"tool": tool_name, "arguments": arguments})
+                    yield _sse("tool_result", {"tool": tool_name, "result": res, "is_error": True, "duration_ms": 0.0})
+                    continue
+
+                # Check subtotal for > 2000 reconfirmation requirement
+                conf_id = arguments.get("confirmation_id")
+                if conf_id:
+                    preview = persistence.get_preview_for_user(conf_id, user["user_id"])
+                    if preview and preview.get("requires_reconfirmation", False) and not user_reconfirmed:
+                        res = {"error": "Order subtotal exceeds ₹2,000. Please reconfirm to place the order."}
+                        is_error = True
+                        dur_ms = 0.0
+                        tool_res_str = json.dumps(res)
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": tc.id,
+                            "name": tool_name,
+                            "content": tool_res_str,
+                        })
+                        yield _sse("tool_call", {"tool": tool_name, "arguments": arguments})
+                        yield _sse("tool_result", {"tool": tool_name, "result": res, "is_error": True, "duration_ms": 0.0})
+                        continue
+
+                place_order_called_in_turn = True
+
+            yield _sse("tool_call", {"tool": tool_name, "arguments": arguments})
+            t0 = time.perf_counter()
+            is_error = False
+            try:
+                res = execute_mcp_tool(user, tool_name, arguments)
+            except (ValueError, KeyError, PermissionError, TypeError) as exc:
+                res = {"error": str(exc)}
+                is_error = True
+            
+            dur_ms = round((time.perf_counter() - t0) * 1000, 2)
+            tool_calls_log.append({
+                "tool": tool_name,
+                "arguments": arguments,
+                "result": res,
+                "is_error": is_error,
+                "duration_ms": dur_ms,
+            })
+            yield _sse("tool_result", {
+                "tool": tool_name,
+                "result": res,
+                "is_error": is_error,
+                "duration_ms": dur_ms,
+            })
+
+            tool_res_str = json.dumps(res)
+            messages.append({
+                "role": "tool",
+                "tool_call_id": tc.id,
+                "name": tool_name,
+                "content": tool_res_str,
+            })
+
+    current_cart = tool_view_cart(user)
+    yield _sse("cart", current_cart)
+    yield _sse("done", {
+        "status": "completed",
+        "route": route,
+        "message": "Chat turn completed successfully.",
+        "tool_calls": tool_calls_log,
+        "tool_call_count": len(tool_calls_log),
+        "cart": current_cart,
+        "latency_ms": round((time.perf_counter() - t_start) * 1000, 2),
+    })
