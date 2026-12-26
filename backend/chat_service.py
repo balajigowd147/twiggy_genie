@@ -132,7 +132,16 @@ def stream_chat_events(
         f"4. Code blocks place_order until the user explicitly says yes in a later message. If subtotal > 2,000 (₹2000), ask again for reconfirmation.\n"
         f"5. If the request is ambiguous, ask one clear clarifying question.\n"
         f"6. Never violate dietary or allergen constraints.\n"
-        f"7. For orders above ₹2,000, ask the user to type: {_LARGE_YES}."
+        f"7. For orders above ₹2,000, ask the user to type: {_LARGE_YES}.\n"
+        f"8. To remove a dish or clear the cart, call add_to_cart with quantity 0 for each item. "
+        f"If the user asked for it, do it without asking again.\n"
+        f"Reply format:\n"
+        f"- Under 80 words, in simple English. No tables or headings.\n"
+        f"- One short opening sentence, then each dish on its own line: "
+        f"- **Dish** x qty, ₹price (restaurant).\n"
+        f"- Show the total on its own line as **Total: ₹amount**, with the ETA if known.\n"
+        f"- End with one next step or one question.\n"
+        f"- Never show restaurant, dish, user or confirmation IDs, or tool names."
     )
     if pending:
         system_prompt += (

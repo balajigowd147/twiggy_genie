@@ -34,7 +34,7 @@
         /* Chat Section */
         .chat-section { flex: 1; display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--bg); }
         .chat-messages { flex: 1; padding: 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
-        .message { max-width: 80%; padding: 12px 16px; border-radius: 12px; line-height: 1.5; font-size: 0.95rem; }
+        .message { white-space: pre-wrap; flex-shrink: 0; max-width: 80%; padding: 12px 16px; border-radius: 12px; line-height: 1.5; font-size: 0.95rem; }
         .message.user { background: var(--primary); color: white; align-self: flex-end; border-bottom-right-radius: 2px; }
         .message.assistant { background: var(--card-bg); border: 1px solid var(--border); align-self: flex-start; border-bottom-left-radius: 2px; }
         
@@ -406,7 +406,7 @@
 
                         if (eventType === "token") {
                             fullAssistantReply += eventData.delta || "";
-                            assistantMsgDiv.textContent = fullAssistantReply;
+                            assistantMsgDiv.innerHTML = formatReply(fullAssistantReply);
                             scrollToBottom();
                         } else if (eventType === "tool_call") {
                             addToolCallTrace(eventData.tool, eventData.arguments, null, false);
@@ -424,6 +424,15 @@
             } catch (e) {
                 assistantMsgDiv.textContent = `Network error: ${e.message}`;
             }
+        }
+
+        // Escape everything first, then allow only bold text and bullet points.
+        function formatReply(text) {
+            return text
+                .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+                .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+                .replace(/^\s*[-*] /gm, "• ")
+                .trim();
         }
 
         function appendMessage(text, sender) {

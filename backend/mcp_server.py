@@ -55,13 +55,13 @@ EXACT_MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "add_to_cart",
-        "description": "Add a dish to the authenticated user's cart after checking restaurant open status, diet, and allergens.",
+        "description": "Set a dish's quantity in the cart (the value replaces the old quantity). Use quantity 0 to remove the dish; to clear the cart, do this for every item. Checks open status, diet and allergens.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "restaurant_id": {"type": "string"},
                 "dish_id": {"type": "string"},
-                "quantity": {"type": "integer", "minimum": 1, "default": 1},
+                "quantity": {"type": "integer", "minimum": 0, "default": 1},
             },
             "required": ["restaurant_id", "dish_id"],
         },
