@@ -107,7 +107,6 @@ EXACT_MCP_TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "order_id": {"type": "string"},
-                "advance": {"type": "boolean", "default": False},
             },
             "required": ["order_id"],
         },
@@ -508,19 +507,12 @@ def tool_track_order(
     user: dict[str, Any],
     *,
     order_id: str,
-    advance: bool = False,
+    advance: bool = False,  # ignored: only the simulator moves an order
 ) -> dict[str, Any]:
     order = persistence.get_order_for_user(order_id, user["user_id"])
     if order is None:
         raise ValueError(f"Order {order_id} not found for current user.")
 
-    if advance and order["status"] in persistence.ORDER_LIFECYCLE:
-        idx = persistence.ORDER_LIFECYCLE.index(order["status"])
-        if idx + 1 < len(persistence.ORDER_LIFECYCLE):
-            next_status = persistence.ORDER_LIFECYCLE[idx + 1]
-            order = persistence.update_order_status(
-                order_id, user["user_id"], next_status
-            )
     return order
 
 

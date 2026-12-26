@@ -147,6 +147,10 @@
                     <input type="text" id="authAllergens" placeholder="peanut, shellfish">
                 </div>
                 <div class="form-group">
+                    <label>Delivery address</label>
+                    <input type="text" id="authAddress">
+                </div>
+                <div class="form-group">
                     <label>City</label>
                     <input type="text" id="authCity" value="Bengaluru">
                 </div>
@@ -182,6 +186,10 @@
             <div class="form-group">
                 <label>Allergens (comma separated)</label>
                 <input type="text" id="profileAllergens" placeholder="peanut, shellfish">
+            </div>
+            <div class="form-group">
+                <label>Delivery address</label>
+                <input type="text" id="profileAddress">
             </div>
             <div class="form-group">
                 <label>City</label>
@@ -233,6 +241,7 @@
                 payload.diet = document.getElementById("authDiet").value;
                 payload.allergens = document.getElementById("authAllergens").value;
                 payload.city = document.getElementById("authCity").value.trim() || "Bengaluru";
+                payload.address = document.getElementById("authAddress").value.trim();
                 payload.budget = parseFloat(document.getElementById("authBudget").value) || 500;
             }
 
@@ -291,6 +300,7 @@
                     document.getElementById("profileDiet").value = data.profile.diet || "veg";
                     document.getElementById("profileAllergens").value = (data.profile.allergens || []).join(", ");
                     document.getElementById("profileCity").value = data.profile.city || "Bengaluru";
+                    document.getElementById("profileAddress").value = data.profile.address || "";
                     document.getElementById("profileBudget").value = data.profile.budget || 500;
                     document.getElementById("profileModal").style.display = "flex";
                 }
@@ -308,6 +318,7 @@
                 diet: document.getElementById("profileDiet").value,
                 allergens: document.getElementById("profileAllergens").value,
                 city: document.getElementById("profileCity").value.trim(),
+                address: document.getElementById("profileAddress").value.trim(),
                 budget: parseFloat(document.getElementById("profileBudget").value) || 500
             };
 

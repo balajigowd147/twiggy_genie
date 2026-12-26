@@ -11,11 +11,11 @@
    pip install -r requirements.txt
    ```
 
-2. **Configure Environment:**
-   Copy `.env.example` to `.env` and configure your settings (including `NVIDIA_API_KEY`):
+2. **Configure Environment:** set variables in your shell (the app does not load a `.env` file). `.env.example` lists them.
    ```bash
-   cp .env.example .env
+   export NVIDIA_API_KEY=your_key        # PowerShell: $env:NVIDIA_API_KEY="your_key"
    ```
+   Optional: `NEMOTRON_MODEL`, `TWIGGY_DB_PATH`, `TWIGGY_SIM_SPEED` (order simulator speed, default 10).
 
 3. **Run Tests:**
    ```bash
@@ -29,7 +29,7 @@
 
 5. **Run End-to-End Evaluation:**
    ```python
-   python scripts/eval_e2e.py
+   python -m scripts.eval_e2e --no-preview
    ```
 
 6. **Start FastAPI Backend & Web UI:**
@@ -63,7 +63,7 @@ curl -X POST http://127.0.0.1:8000/api/eval/token \
 Returns:
 ```json
 {
-  "token": "eval-token-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+  "token": "<random-token>"
 }
 ```
 Use this token in the `Authorization: Bearer <token>` header for MCP and authenticated endpoints.
@@ -86,7 +86,7 @@ Use this token in the `Authorization: Bearer <token>` header for MCP and authent
 ### 3. Connecting MCP
 Connect MCP clients to the streamable HTTP MCP endpoint at `/mcp` using the Bearer token authorization header:
 - **Endpoint:** `https://twiggy-balaji.eastasia.cloudapp.azure.com/mcp` (or local `http://127.0.0.1:8000/mcp`)
-- **Supported Methods:** `GET`, `POST`, `DELETE` with `Authorization: Bearer <token>`
+- **Methods:** `POST` (tool calls) and `DELETE`, with `Authorization: Bearer <token>`. `GET` returns 405.
 
 ---
 
@@ -122,11 +122,11 @@ Evaluations run against the intent benchmark suite (`intents.json`) using the st
   - Order Invariants & Re-Confirmation (`backend/security.py`, `backend/tools.py`).
   - Streamable HTTP MCP at `/mcp` (`backend/mcp_server.py`).
   - Genie Web UI (`web/index.html`).
-  - Order Lifecycle Management (`backend/persistence.py`, `backend/tools.py`).
+  - Time-based order simulator (`backend/persistence.py`), 10x real time by default.
   - Persistent SQLite Layer (`backend/persistence.py`).
   - Streaming Chat Service backed by NVIDIA OpenAI-compatible API / Nemotron (`backend/chat_service.py`).
 - **Partial:**
-  - Multi-turn conversational repair (single-turn and up to 6-turn conversational loop implemented, but complex multi-turn disambiguation relies on structured prompts).
+  - Multi-turn conversational repair (history is sent as text and each message allows up to 8 tool rounds; the eval tests single messages only).
 - **Not Done:**
   - External payment gateway integration (simulated order placement only).
 

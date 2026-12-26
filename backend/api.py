@@ -39,6 +39,7 @@ class SignupRequest(BaseModel):
     allergens: list[str] | str = []
     city: str = "Bengaluru"
     budget: float | int | None = 500
+    address: str = ""
 
 
 class LoginRequest(BaseModel):
@@ -51,6 +52,7 @@ class ProfileUpdateRequest(BaseModel):
     allergens: list[str] | str | None = None
     city: str | None = None
     budget: float | int | None = None
+    address: str | None = None
 
 
 class ChatRequest(BaseModel):
@@ -89,6 +91,7 @@ def api_signup(req: SignupRequest) -> dict[str, Any]:
             allergens=algs,
             city=req.city,
             budget=req.budget,
+            address=req.address,
         )
     except FileExistsError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -123,6 +126,7 @@ def api_update_profile(req: ProfileUpdateRequest, authorization: str | None = He
             allergens=algs,
             city=req.city,
             budget=req.budget,
+            address=req.address,
         )
         return updated
     except ValueError as exc:

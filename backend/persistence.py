@@ -111,6 +111,10 @@ def init_db() -> None:
                 );
                 """
             )
+            # Migration for databases created before the address field existed.
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
+            if "address" not in columns:
+                conn.execute("ALTER TABLE users ADD COLUMN address TEXT NOT NULL DEFAULT ''")
 
 
 def _hash_password(password: str, salt: bytes | None = None) -> str:
@@ -139,8 +143,14 @@ def _row_to_user(row: sqlite3.Row) -> dict[str, Any]:
             "allergens": json.loads(row["allergens_json"]),
             "city": row["city"],
             "budget": row["budget"],
+            "address": row["address"],
         },
     }
+
+
+def _hash_token(token: str) -> str:
+    """Only the hash is stored, so a leaked database does not leak usable tokens."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def _issue_token_unlocked(
@@ -150,7 +160,7 @@ def _issue_token_unlocked(
     token = secrets.token_urlsafe(32)
     conn.execute(
         "INSERT INTO tokens (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
-        (token, user_id, now, now + ttl_seconds),
+        (_hash_token(token), user_id, now, now + ttl_seconds),
     )
     return token
 
@@ -204,6 +214,7 @@ def signup_user(
     allergens: list[str] | None = None,
     city: str = "Bengaluru",
     budget: float | int | None = None,
+    address: str = "",
 ) -> dict[str, Any]:
     """Register a user account with password hashing and issue a bearer token."""
     init_db()
@@ -227,8 +238,8 @@ def signup_user(
                 raise FileExistsError("Email already registered.")
             conn.execute(
                 """
-                INSERT INTO users (user_id, email, password_hash, diet, allergens_json, city, budget, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO users (user_id, email, password_hash, diet, allergens_json, city, budget, created_at, address)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     user_id,
@@ -239,6 +250,7 @@ def signup_user(
                     clean_city,
                     budget,
                     now,
+                    (address or "").strip(),
                 ),
             )
             conn.execute(
@@ -256,6 +268,7 @@ def signup_user(
             "allergens": clean_allergens,
             "city": clean_city,
             "budget": budget,
+            "address": (address or "").strip(),
         },
     }
 
@@ -294,7 +307,7 @@ def resolve_token(token: str) -> dict[str, Any] | None:
                 JOIN users u ON u.user_id = t.user_id
                 WHERE t.token = ? AND t.expires_at >= ?
                 """,
-                (token, now),
+                (_hash_token(token), now),
             ).fetchone()
             return _row_to_user(row) if row is not None else None
 
@@ -306,6 +319,7 @@ def update_user_profile(
     allergens: list[str] | None = None,
     city: str | None = None,
     budget: float | int | None = None,
+    address: str | None = None,
 ) -> dict[str, Any]:
     """Update persisted profile fields for a user."""
     init_db()
@@ -327,10 +341,11 @@ def update_user_profile(
             conn.execute(
                 """
                 UPDATE users
-                SET diet = ?, allergens_json = ?, city = ?, budget = ?
+                SET diet = ?, allergens_json = ?, city = ?, budget = ?, address = ?
                 WHERE user_id = ?
                 """,
-                (new_diet, new_allergens, new_city, new_budget, user_id),
+                (new_diet, new_allergens, new_city, new_budget,
+                 address.strip() if address is not None else row["address"], user_id),
             )
             updated = conn.execute(
                 "SELECT * FROM users WHERE user_id = ?", (user_id,)
@@ -568,8 +583,34 @@ def create_order_record(
     }
 
 
+def _simulate(order: dict[str, Any]) -> dict[str, Any]:
+    """Order simulator: status follows elapsed time. TWIGGY_SIM_SPEED speeds it up for demos."""
+    if order["status"] == "CANCELLED":
+        return order
+    speed = max(float(os.environ.get("TWIGGY_SIM_SPEED", "10")), 0.001)
+    start = float(order["created_at"])
+    prep = max(float(order["prep_minutes"]), 3.0)
+    schedule = [
+        ("PLACED", 0.0),
+        ("ACCEPTED", 1.0),
+        ("PREPARING", 2.0),
+        ("OUT_FOR_DELIVERY", prep),
+        ("DELIVERED", max(float(order["eta_minutes"]), prep + 1.0)),
+    ]
+    now = time.time()
+    history = [
+        {"status": status, "at": start + minutes * 60 / speed}
+        for status, minutes in schedule
+        if start + minutes * 60 / speed <= now or status == "PLACED"
+    ]
+    order["status"] = history[-1]["status"]
+    order["status_history"] = history
+    order["updated_at"] = history[-1]["at"]
+    return order
+
+
 def _row_to_order(row: sqlite3.Row) -> dict[str, Any]:
-    return {
+    return _simulate({
         "order_id": row["order_id"],
         "user_id": row["user_id"],
         "restaurant_id": row["restaurant_id"],
@@ -585,7 +626,7 @@ def _row_to_order(row: sqlite3.Row) -> dict[str, Any]:
         "status_history": json.loads(row["status_history_json"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
-    }
+    })
 
 
 def get_order_for_user(order_id: str, user_id: str) -> dict[str, Any] | None:
