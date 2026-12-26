@@ -172,6 +172,39 @@ def compute_distance_travel_minutes(
     return distance_km, travel_minutes
 
 
+VALID_DIETS = {"veg", "jain", "eggetarian", "nonveg", "non-veg"}
+
+
+def validate_diet_and_allergens(profile: dict[str, Any], items: list[dict[str, Any]]) -> None:
+    diet = str(profile.get("diet", "veg")).strip().lower()
+    if diet not in VALID_DIETS:
+        raise ValueError(f"Unknown or unsupported diet: {diet}")
+
+    profile_allergens = {str(a).strip().lower() for a in profile.get("allergens", []) if str(a).strip()}
+
+    for item in items:
+        dish_name = str(item.get("name", "Dish"))
+        veg_type = str(item.get("veg_type", "veg")).strip().lower()
+        jain_friendly = bool(item.get("jain_friendly", False))
+        dish_allergens = {str(a).strip().lower() for a in item.get("allergens", []) if str(a).strip()}
+
+        if diet == "veg":
+            if veg_type in ("nonveg", "non-veg", "egg"):
+                raise ValueError(f"Dietary violation: Vegetarian profile cannot order non-veg or egg item '{dish_name}'.")
+        elif diet == "jain":
+            if not jain_friendly or veg_type != "veg":
+                raise ValueError(f"Dietary violation: Jain profile cannot order non-Jain item '{dish_name}'.")
+        elif diet == "eggetarian":
+            if veg_type in ("nonveg", "non-veg"):
+                raise ValueError(f"Dietary violation: Eggetarian profile cannot order non-veg item '{dish_name}'.")
+        elif diet in ("nonveg", "non-veg"):
+            pass
+
+        conflicts = profile_allergens.intersection(dish_allergens)
+        if conflicts:
+            raise ValueError(f"Allergen conflict: Item '{dish_name}' contains allergens {sorted(conflicts)} present in user profile.")
+
+
 def authenticate_bearer(authorization: str | None) -> dict[str, Any]:
     """Validate Authorization: Bearer <token> header and return persisted user record."""
     if not authorization:
@@ -282,6 +315,7 @@ def tool_add_to_cart(
         return tool_view_cart(user)
 
     # Enforce restaurant open status, diet, and allergen rules immediately.
+    validate_diet_and_allergens(profile, [dish])
     enforce_order_invariants(
         profile,
         [dish],
@@ -348,6 +382,7 @@ def tool_preview_order(
     if not requested_address or not requested_address.strip():
         raise ValueError("requested_address is required to preview an order.")
 
+    validate_diet_and_allergens(user["profile"], items)
     enforce_order_invariants(
         user["profile"],
         items,
@@ -414,6 +449,7 @@ def tool_place_order(
     if restaurant is None:
         raise ValueError(f"Unknown restaurant: {preview['restaurant_id']}")
 
+    validate_diet_and_allergens(user["profile"], preview["items"])
     enforce_order_invariants(
         user["profile"],
         preview["items"],
