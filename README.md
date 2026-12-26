@@ -1,7 +1,5 @@
 # Twiggy Genie dataset (v1)
 
-India AI Open, Round 2, AI Engineer (Build). Seed your Twiggy Commerce API from these files.
-
 ## Files
 
 - `restaurants.json` / `restaurants.csv`: 120 restaurants in 6 cities (Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune).
