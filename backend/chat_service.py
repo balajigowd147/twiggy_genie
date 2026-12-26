@@ -19,6 +19,18 @@ from backend.mcp_server import (
 from backend.security import route_prompt_score
 from backend.tools import RECONFIRMATION_THRESHOLD
 
+# The whole message must be a clear yes. "book", "cook" or "yes but..." do not count.
+_YES_RE = re.compile(
+    r"(yes|yes please|yep|yeah|sure|ok|okay|confirm|confirm order|go ahead|proceed|"
+    r"do it|place order|place the order|yes place the order|haan)"
+)
+_LARGE_YES = "confirm large order"
+
+
+def _normalise(message: str) -> str:
+    return " ".join(re.sub(r"[^a-z ]", " ", (message or "").lower()).split())
+
+
 def _sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
@@ -101,9 +113,12 @@ def stream_chat_events(
         })
         return
 
-    # Check for explicit affirmative confirmation ("yes", "sure", "proceed", "place order", etc.)
-    msg_lower = (message or "").lower().strip()
-    is_affirmative = any(word in msg_lower for word in ["yes", "sure", "proceed", "confirm", "ok", "yep", "do it"]) or user_confirmed
+    # The server, not the model or the client, decides whether an order may be placed.
+    turn_started = time.time()
+    said = _normalise(message)
+    large_yes = said == _LARGE_YES
+    is_affirmative = large_yes or bool(_YES_RE.fullmatch(said))
+    pending = persistence.latest_pending_preview(user["user_id"], turn_started)
 
     # Build conversation messages for LLM
     system_prompt = (
@@ -116,8 +131,14 @@ def stream_chat_events(
         f"3. When ordering, first call preview_order to get a confirmation_id.\n"
         f"4. Code blocks place_order until the user explicitly says yes in a later message. If subtotal > 2,000 (₹2000), ask again for reconfirmation.\n"
         f"5. If the request is ambiguous, ask one clear clarifying question.\n"
-        f"6. Never violate dietary or allergen constraints."
+        f"6. Never violate dietary or allergen constraints.\n"
+        f"7. For orders above ₹2,000, ask the user to type: {_LARGE_YES}."
     )
+    if pending:
+        system_prompt += (
+            f"\nPending preview shown to the user: confirmation_id {pending['confirmation_id']}, "
+            f"subtotal ₹{pending['subtotal']}."
+        )
 
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     if history:
@@ -204,39 +225,22 @@ def stream_chat_events(
                     })
                     continue
 
-                if not is_affirmative:
-                    res = {"error": "Order placement blocked: user has not confirmed (said yes) yet."}
-                    is_error = True
-                    dur_ms = 0.0
-                    tool_res_str = json.dumps(res)
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": tc.id,
-                        "name": tool_name,
-                        "content": tool_res_str,
-                    })
+                blocked = None
+                if not pending:
+                    blocked = "Show a preview with preview_order first, then wait for the user to say yes."
+                elif not is_affirmative:
+                    blocked = "The user has not said yes to the preview."
+                elif pending["requires_reconfirmation"] and not large_yes:
+                    blocked = f"Order is above ₹2,000. Ask the user to type: {_LARGE_YES}."
+                if blocked:
+                    res = {"error": blocked}
+                    messages.append({"role": "tool", "tool_call_id": tc.id, "content": json.dumps(res)})
                     yield _sse("tool_call", {"tool": tool_name, "arguments": arguments})
                     yield _sse("tool_result", {"tool": tool_name, "result": res, "is_error": True, "duration_ms": 0.0})
                     continue
 
-                # Check subtotal for > 2000 reconfirmation requirement
-                conf_id = arguments.get("confirmation_id")
-                if conf_id:
-                    preview = persistence.get_preview_for_user(conf_id, user["user_id"])
-                    if preview and preview.get("requires_reconfirmation", False) and not user_reconfirmed:
-                        res = {"error": "Order subtotal exceeds ₹2,000. Please reconfirm to place the order."}
-                        is_error = True
-                        dur_ms = 0.0
-                        tool_res_str = json.dumps(res)
-                        messages.append({
-                            "role": "tool",
-                            "tool_call_id": tc.id,
-                            "name": tool_name,
-                            "content": tool_res_str,
-                        })
-                        yield _sse("tool_call", {"tool": tool_name, "arguments": arguments})
-                        yield _sse("tool_result", {"tool": tool_name, "result": res, "is_error": True, "duration_ms": 0.0})
-                        continue
+                # Ignore whatever the model passed; use the preview the user actually saw.
+                arguments = {"confirmation_id": pending["confirmation_id"], "reconfirmed": large_yes}
 
                 place_order_called_in_turn = True
 
@@ -264,12 +268,14 @@ def stream_chat_events(
                 "duration_ms": dur_ms,
             })
 
-            tool_res_str = json.dumps(res)
+            for_model = res
+            if tool_name == "search_restaurants" and isinstance(res, list):
+                for_model = [{k: v for k, v in r.items() if k != "description"} for r in res]
             messages.append({
                 "role": "tool",
                 "tool_call_id": tc.id,
                 "name": tool_name,
-                "content": tool_res_str,
+                "content": json.dumps(for_model),
             })
 
     current_cart = tool_view_cart(user)

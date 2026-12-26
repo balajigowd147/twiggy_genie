@@ -12,7 +12,6 @@ from backend.tools import (
     search_restaurants,
     get_menu,
     quote_order,
-    place_order as tools_place_order,
 )
 from backend.security import route_prompt_score
 from backend import repo, persistence
@@ -31,6 +30,27 @@ class TokenRequest(BaseModel):
     allergens: list[str] | str = []
     city: str = "Bengaluru"
     budget: float | int = 500
+
+
+class SignupRequest(BaseModel):
+    email: str
+    password: str
+    diet: str = "veg"
+    allergens: list[str] | str = []
+    city: str = "Bengaluru"
+    budget: float | int | None = 500
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class ProfileUpdateRequest(BaseModel):
+    diet: str | None = None
+    allergens: list[str] | str | None = None
+    city: str | None = None
+    budget: float | int | None = None
 
 
 class ChatRequest(BaseModel):
@@ -54,6 +74,59 @@ def api_eval_token(req: TokenRequest) -> dict[str, Any]:
         budget=req.budget,
     )
     return res
+
+
+@app.post("/api/signup")
+def api_signup(req: SignupRequest) -> dict[str, Any]:
+    algs = req.allergens
+    if isinstance(algs, str):
+        algs = [a.strip() for a in algs.split(",") if a.strip()]
+    try:
+        return persistence.signup_user(
+            email=req.email,
+            password=req.password,
+            diet=req.diet,
+            allergens=algs,
+            city=req.city,
+            budget=req.budget,
+        )
+    except FileExistsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/login")
+def api_login(req: LoginRequest) -> dict[str, Any]:
+    try:
+        return persistence.login_user(email=req.email, password=req.password)
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+
+
+@app.get("/api/profile")
+def api_get_profile(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    user = authenticate_bearer(authorization)
+    return user
+
+
+@app.put("/api/profile")
+def api_update_profile(req: ProfileUpdateRequest, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    user = authenticate_bearer(authorization)
+    algs = req.allergens
+    if isinstance(algs, str):
+        algs = [a.strip() for a in algs.split(",") if a.strip()]
+    try:
+        updated = persistence.update_user_profile(
+            user_id=user["user_id"],
+            diet=req.diet,
+            allergens=algs,
+            city=req.city,
+            budget=req.budget,
+        )
+        return updated
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/chat")
@@ -143,26 +216,8 @@ def api_quote_order(req: dict[str, Any], authorization: str | None = Header(None
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@app.post("/order")
-@app.post("/place_order")
-def api_place_order(req: dict[str, Any], authorization: str | None = Header(None)) -> dict[str, Any]:
-    user = persistence.resolve_token(authorization.split(" ", 1)[1].strip()) if authorization and authorization.startswith("Bearer ") else None
-    profile = user["profile"] if user else {"diet": "veg", "allergens": []}
-    try:
-        return tools_place_order(
-            profile=profile,
-            restaurant_id=req["restaurant_id"],
-            items=req["items"],
-            user_confirmed=req.get("user_confirmed", False),
-            requested_address=req.get("requested_address"),
-            user_reconfirmed=req.get("user_reconfirmed"),
-            travel_minutes=req.get("travel_minutes", 15),
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
 @app.get("/route_score/{score}")
 @app.post("/route_prompt_score")
 def api_route_prompt_score(score: float) -> str:
     return route_prompt_score(score)
+

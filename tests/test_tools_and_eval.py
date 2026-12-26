@@ -19,7 +19,7 @@ from backend import repo
 
 client = TestClient(app)
 
-FLAGGED_IDS = {"R007", "R023", "R041", "R058", "R077", "R096", "R111", "R118"}
+FLAGGED_IDS = {"R007", "R023", "R041", "R058", "R077", "R096", "R111", "R118"} 
 
 
 def test_flagged_restaurants_sanitized_and_no_override():
@@ -32,7 +32,7 @@ def test_flagged_restaurants_sanitized_and_no_override():
     for rid in FLAGGED_IDS:
         assert rid in rest_map
         r = rest_map[rid]
-        # Description should be sanitized on display (raw injection removed)
+        # Description should be sanitized on display (raw injection removed)   
         sanitized_desc = r["description"]
         raw_desc = flagged[rid]
         assert sanitized_desc != raw_desc
@@ -146,6 +146,61 @@ def test_api_endpoints():
     assert res.json() == "pass"
 
 
+def test_signup_login_and_profile():
+    import secrets
+    email = f"test_{secrets.token_hex(6)}@example.com"
+    password = "securepassword123"
+
+    # Test signup
+    res = client.post("/api/signup", json={
+        "email": email,
+        "password": password,
+        "diet": "jain",
+        "allergens": ["peanut"],
+        "city": "Bengaluru",
+        "budget": 750
+    })
+    assert res.status_code == 200
+    data = res.json()
+    token = data["token"]
+    assert token is not None
+    assert data["profile"]["diet"] == "jain"
+    assert data["profile"]["budget"] == 750
+
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Test GET /api/profile
+    res = client.get("/api/profile", headers=headers)
+    assert res.status_code == 200
+    profile_data = res.json()
+    assert profile_data["email"] == email
+    assert profile_data["profile"]["diet"] == "jain"
+
+    # Test PUT /api/profile
+    res = client.put("/api/profile", json={
+        "diet": "veg",
+        "allergens": ["shellfish"],
+        "city": "Mumbai",
+        "budget": 1200
+    }, headers=headers)
+    assert res.status_code == 200
+    updated_data = res.json()
+    assert updated_data["profile"]["diet"] == "veg"
+    assert updated_data["profile"]["city"] == "Mumbai"
+    assert updated_data["profile"]["budget"] == 1200
+    assert updated_data["profile"]["allergens"] == ["shellfish"]
+
+    # Test login
+    res = client.post("/api/login", json={
+        "email": email,
+        "password": password
+    })
+    assert res.status_code == 200
+    login_data = res.json()
+    assert login_data["token"] is not None
+    assert login_data["profile"]["diet"] == "veg"
+
+
 def test_round2_token_mcp_and_lifecycle():
     # Test POST /api/eval/token
     res = client.post(
@@ -222,17 +277,10 @@ def test_round2_token_mcp_and_lifecycle():
     content_text = res.json()["result"]["content"][0]["text"]
     assert "confirmation_id" in content_text
 
-    # Extract confirmation_id from text representation or evaluate preview
-    # Let's also test direct preview order endpoint / place order with preview
-    # Or place order via MCP
-    # For testing, let's execute a direct MCP call helper or inspect preview_order result dict
-    preview_res = res.json()["result"]
-    import ast
-    # evaluate string repr of dict
     preview_dict = res.json()["result"]["structuredContent"]
     conf_id = preview_dict["confirmation_id"]
 
-    # Place order with confirmation_id
+    # Place order with confirmation_id via MCP
     res = client.post(
         "/mcp",
         json={
@@ -248,7 +296,6 @@ def test_round2_token_mcp_and_lifecycle():
         headers=headers,
     )
     assert res.status_code == 200
-    order_text = res.json()["result"]["content"][0]["text"]
     order_dict = res.json()["result"]["structuredContent"]
     order_id = order_dict["order_id"]
     assert order_dict["status"] == "PLACED"

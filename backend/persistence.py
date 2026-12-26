@@ -471,6 +471,19 @@ def get_preview_for_user(confirmation_id: str, user_id: str) -> dict[str, Any] |
             }
 
 
+def latest_pending_preview(user_id: str, before: float) -> dict[str, Any] | None:
+    """Newest unused, unexpired preview that existed before this chat turn began."""
+    init_db()
+    with _LOCK:
+        with _connect() as conn:
+            row = conn.execute(
+                "SELECT confirmation_id FROM previews WHERE user_id = ? AND used = 0 "
+                "AND created_at < ? AND expires_at > ? ORDER BY created_at DESC LIMIT 1",
+                (user_id, before, time.time()),
+            ).fetchone()
+    return get_preview_for_user(row["confirmation_id"], user_id) if row else None
+
+
 def mark_preview_used(confirmation_id: str, user_id: str) -> None:
     init_db()
     with _LOCK:

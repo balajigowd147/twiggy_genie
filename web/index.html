@@ -22,9 +22,9 @@
         
         header { background: var(--card-bg); border-bottom: 1px solid var(--border); padding: 12px 24px; display: flex; justify-content: space-between; align-items: center; }
         .logo { font-size: 1.25rem; font-weight: 700; color: var(--primary); display: flex; align-items: center; gap: 8px; }
-        .auth-bar { display: flex; gap: 12px; align-items: center; font-size: 0.9rem; }
-        .auth-bar input, .auth-bar select { background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 6px 12px; border-radius: 6px; }
-        .btn { background: var(--primary); color: white; border: none; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-weight: 600; transition: background 0.2s; }
+        .auth-bar { display: flex; gap: 10px; align-items: center; font-size: 0.85rem; }
+        .auth-bar input, .auth-bar select { background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 6px 10px; border-radius: 6px; font-size: 0.85rem; }
+        .btn { background: var(--primary); color: white; border: none; padding: 6px 12px; border-radius: 6px; cursor: pointer; font-weight: 600; font-size: 0.85rem; transition: background 0.2s; }
         .btn:hover { background: var(--primary-hover); }
         .btn-secondary { background: var(--border); color: var(--text); }
         .btn-secondary:hover { background: #475569; }
@@ -48,6 +48,13 @@
         .panel-header { padding: 12px 16px; background: rgba(0,0,0,0.2); font-weight: 600; font-size: 0.9rem; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
         .panel-body { flex: 1; padding: 12px 16px; overflow-y: auto; font-family: monospace; font-size: 0.85rem; }
 
+        /* Auth Modal / Forms */
+        .modal-overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); display: flex; justify-content: center; align-items: center; z-index: 1000; }
+        .modal { background: var(--card-bg); border: 1px solid var(--border); padding: 24px; border-radius: 12px; width: 360px; display: flex; flex-direction: column; gap: 16px; }
+        .modal h2 { color: var(--text); font-size: 1.25rem; margin-bottom: 4px; }
+        .form-group { display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; }
+        .form-group input, .form-group select { background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 8px 12px; border-radius: 6px; }
+
         /* Tool Trace */
         .tool-call-card { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; margin-bottom: 8px; padding: 8px 10px; }
         .tool-name { color: var(--accent); font-weight: bold; margin-bottom: 4px; display: flex; justify-content: space-between; }
@@ -66,16 +73,10 @@
             🍔 Twiggy Genie
         </div>
         <div class="auth-bar">
-            <span>Token:</span>
-            <input type="text" id="tokenInput" placeholder="Bearer Token..." style="width: 200px;">
-            <select id="evalDiet">
-                <option value="veg">Veg</option>
-                <option value="nonveg">Non-Veg</option>
-                <option value="jain">Jain</option>
-                <option value="eggetarian">Eggetarian</option>
-            </select>
-            <button class="btn btn-secondary" onclick="generateToken()">Generate Token</button>
-            <button class="btn" onclick="saveToken()">Set Token</button>
+            <span id="userInfo" style="color: var(--text-muted); font-size: 0.8rem;">Not logged in</span>
+            <button class="btn btn-secondary" onclick="openAuthModal('login')">Login</button>
+            <button class="btn" onclick="openAuthModal('signup')">Sign Up</button>
+            <button class="btn btn-secondary" onclick="openProfileModal()">Profile</button>
         </div>
     </header>
 
@@ -84,7 +85,7 @@
         <div class="chat-section">
             <div class="chat-messages" id="chatMessages">
                 <div class="message assistant">
-                    Hello! I am Twiggy Genie. Tell me what you'd like to eat (e.g., "order a spicy vegetarian dish under ₹400 in Bengaluru"), and I'll handle it securely using MCP tools!
+                    Hello! I am Twiggy Genie. Please log in or sign up, then tell me what you'd like to eat (e.g., "order a spicy vegetarian dish under ₹400 in Bengaluru"), and I'll handle it securely using MCP tools!
                 </div>
             </div>
             <div class="chat-input-area">
@@ -119,36 +120,215 @@
         </div>
     </div>
 
+    <!-- Auth Modal -->
+    <div class="modal-overlay" id="authModal" style="display: none;">
+        <div class="modal">
+            <h2 id="authModalTitle">Login</h2>
+            <div class="form-group">
+                <label>Email</label>
+                <input type="email" id="authEmail" placeholder="user@example.com">
+            </div>
+            <div class="form-group">
+                <label>Password</label>
+                <input type="password" id="authPassword" placeholder="••••••••">
+            </div>
+            <div id="signupFields" style="display: none; display: flex; flex-direction: column; gap: 12px;">
+                <div class="form-group">
+                    <label>Diet</label>
+                    <select id="authDiet">
+                        <option value="veg">Veg</option>
+                        <option value="nonveg">Non-Veg</option>
+                        <option value="jain">Jain</option>
+                        <option value="eggetarian">Eggetarian</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Allergens (comma separated)</label>
+                    <input type="text" id="authAllergens" placeholder="peanut, shellfish">
+                </div>
+                <div class="form-group">
+                    <label>City</label>
+                    <input type="text" id="authCity" value="Bengaluru">
+                </div>
+                <div class="form-group">
+                    <label>Budget (₹)</label>
+                    <input type="number" id="authBudget" value="500">
+                </div>
+            </div>
+            <div style="display: flex; gap: 10px; margin-top: 8px;">
+                <button class="btn" style="flex: 1;" onclick="submitAuth()">Submit</button>
+                <button class="btn btn-secondary" onclick="closeAuthModal()">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Profile Modal -->
+    <div class="modal-overlay" id="profileModal" style="display: none;">
+        <div class="modal">
+            <h2>User Profile</h2>
+            <div class="form-group">
+                <label>Email</label>
+                <input type="text" id="profileEmail" disabled>
+            </div>
+            <div class="form-group">
+                <label>Diet</label>
+                <select id="profileDiet">
+                    <option value="veg">Veg</option>
+                    <option value="nonveg">Non-Veg</option>
+                    <option value="jain">Jain</option>
+                    <option value="eggetarian">Eggetarian</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Allergens (comma separated)</label>
+                <input type="text" id="profileAllergens" placeholder="peanut, shellfish">
+            </div>
+            <div class="form-group">
+                <label>City</label>
+                <input type="text" id="profileCity">
+            </div>
+            <div class="form-group">
+                <label>Budget (₹)</label>
+                <input type="number" id="profileBudget">
+            </div>
+            <div style="display: flex; gap: 10px; margin-top: 8px;">
+                <button class="btn" style="flex: 1;" onclick="updateProfile()">Save Changes</button>
+                <button class="btn btn-secondary" onclick="closeProfileModal()">Close</button>
+            </div>
+        </div>
+    </div>
+
     <script>
         let conversationHistory = [];
         let authToken = localStorage.getItem("twiggy_token") || "";
+        let authMode = "login";
+
         if (authToken) {
-            document.getElementById("tokenInput").value = authToken;
+            fetchProfile();
         }
 
-        function saveToken() {
-            authToken = document.getElementById("tokenInput").value.trim();
-            localStorage.setItem("twiggy_token", authToken);
-            alert("Token saved successfully!");
+        function openAuthModal(mode) {
+            authMode = mode;
+            document.getElementById("authModalTitle").textContent = mode === "login" ? "Login" : "Sign Up";
+            document.getElementById("signupFields").style.display = mode === "signup" ? "flex" : "none";
+            document.getElementById("authModal").style.display = "flex";
         }
 
-        async function generateToken() {
-            const diet = document.getElementById("evalDiet").value;
+        function closeAuthModal() {
+            document.getElementById("authModal").style.display = "none";
+        }
+
+        async function submitAuth() {
+            const email = document.getElementById("authEmail").value.trim();
+            const password = document.getElementById("authPassword").value.trim();
+            if (!email || !password) {
+                alert("Email and password are required.");
+                return;
+            }
+
+            let endpoint = authMode === "login" ? "/api/login" : "/api/signup";
+            let payload = { email, password };
+
+            if (authMode === "signup") {
+                payload.diet = document.getElementById("authDiet").value;
+                payload.allergens = document.getElementById("authAllergens").value;
+                payload.city = document.getElementById("authCity").value.trim() || "Bengaluru";
+                payload.budget = parseFloat(document.getElementById("authBudget").value) || 500;
+            }
+
             try {
-                const res = await fetch("/api/eval/token", {
+                const res = await fetch(endpoint, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ diet: diet, city: "Bengaluru", budget: 1000 })
+                    body: JSON.stringify(payload)
                 });
                 const data = await res.json();
-                if (data.token) {
-                    authToken = data.token;
-                    document.getElementById("tokenInput").value = authToken;
-                    localStorage.setItem("twiggy_token", authToken);
-                    alert("Generated and set eval token!");
+                if (!res.ok) {
+                    alert("Error: " + (data.detail || JSON.stringify(data)));
+                    return;
+                }
+
+                authToken = data.token;
+                localStorage.setItem("twiggy_token", authToken);
+                closeAuthModal();
+                fetchProfile();
+                alert("Successfully authenticated!");
+            } catch (e) {
+                alert("Request failed: " + e.message);
+            }
+        }
+
+        async function fetchProfile() {
+            if (!authToken) return;
+            try {
+                const res = await fetch("/api/profile", {
+                    headers: { "Authorization": `Bearer ${authToken}` }
+                });
+                if (res.ok) {
+                    const data = await res.json();
+                    document.getElementById("userInfo").textContent = data.email || data.user_id;
+                } else {
+                    localStorage.removeItem("twiggy_token");
+                    authToken = "";
+                    document.getElementById("userInfo").textContent = "Session expired";
+                }
+            } catch (e) {}
+        }
+
+        async function openProfileModal() {
+            if (!authToken) {
+                alert("Please log in first.");
+                openAuthModal("login");
+                return;
+            }
+            try {
+                const res = await fetch("/api/profile", {
+                    headers: { "Authorization": `Bearer ${authToken}` }
+                });
+                if (res.ok) {
+                    const data = await res.json();
+                    document.getElementById("profileEmail").value = data.email || "";
+                    document.getElementById("profileDiet").value = data.profile.diet || "veg";
+                    document.getElementById("profileAllergens").value = (data.profile.allergens || []).join(", ");
+                    document.getElementById("profileCity").value = data.profile.city || "Bengaluru";
+                    document.getElementById("profileBudget").value = data.profile.budget || 500;
+                    document.getElementById("profileModal").style.display = "flex";
                 }
             } catch (e) {
-                alert("Failed to generate token: " + e.message);
+                alert("Failed to fetch profile: " + e.message);
+            }
+        }
+
+        function closeProfileModal() {
+            document.getElementById("profileModal").style.display = "none";
+        }
+
+        async function updateProfile() {
+            const payload = {
+                diet: document.getElementById("profileDiet").value,
+                allergens: document.getElementById("profileAllergens").value,
+                city: document.getElementById("profileCity").value.trim(),
+                budget: parseFloat(document.getElementById("profileBudget").value) || 500
+            };
+
+            try {
+                const res = await fetch("/api/profile", {
+                    method: "PUT",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "Authorization": `Bearer ${authToken}`
+                    },
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    closeProfileModal();
+                    alert("Profile updated successfully!");
+                } else {
+                    alert("Error updating profile: " + (data.detail || JSON.stringify(data)));
+                }
+            } catch (e) {
+                alert("Request failed: " + e.message);
             }
         }
 
@@ -164,7 +344,8 @@
             const text = input.value.trim();
             if (!text) return;
             if (!authToken) {
-                alert("Please set or generate an authorization token first.");
+                alert("Please log in or sign up first.");
+                openAuthModal("login");
                 return;
             }
 
@@ -284,7 +465,6 @@
         function updateToolResult(toolName, result, isError) {
             const trace = document.getElementById("toolTrace");
             const cards = trace.getElementsByClassName("tool-call-card");
-            // find latest card matching toolName
             for (let i = cards.length - 1; i >= 0; i--) {
                 const card = cards[i];
                 if (card.innerHTML.includes(toolName) && card.innerHTML.includes("(pending...)")) {
