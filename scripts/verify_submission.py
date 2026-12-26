@@ -28,9 +28,14 @@ REQUIRED_FILES = (
     "backend/eval_intents.py",
     "backend/api.py",
     "backend/agent.py",
+    "backend/chat_service.py",
+    "backend/mcp_server.py",
+    "backend/persistence.py",
     "tests/test_seed_and_guardrails.py",
     "tests/test_tools_and_eval.py",
     "tests/test_agent.py",
+    "tests/test_chat_confirmation.py",
+    "tests/test_mcp_http.py",
     "scripts/verify_submission.py",
 )
 
@@ -42,12 +47,17 @@ ALLOWED_BACKEND_FILES = {
     "eval_intents.py",
     "api.py",
     "agent.py",
+    "chat_service.py",
+    "mcp_server.py",
+    "persistence.py",
 }
 
 ALLOWED_TEST_FILES = {
     "test_seed_and_guardrails.py",
     "test_tools_and_eval.py",
     "test_agent.py",
+    "test_chat_confirmation.py",
+    "test_mcp_http.py",
 }
 
 STRAY_SUFFIXES = (".tmp", ".bak", ".orig", ".log", ".swp")
