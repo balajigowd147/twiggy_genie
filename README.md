@@ -178,3 +178,11 @@ Add a custom header `Authorization` with value `Bearer <token>`.
 distance-based travel). The saved budget is the default price limit for dish
 search, and `preview_order` returns a warning when an order is above it.
 Streaming (G1) is partial: replies arrive in blocks, not word by word.
+
+## Test login (live site)
+- Email: reviewer@twiggy.test
+- Password: review1234
+
+Note: backend/agent.py and backend/eval_intents.py are the earlier rule-based
+version. The live agent is backend/chat_service.py, and its eval is
+scripts/eval_e2e.py.
