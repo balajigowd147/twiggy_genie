@@ -36,6 +36,9 @@ EXACT_MCP_TOOLS: list[dict[str, Any]] = [
                 "max_price_band": {"type": ["integer", "null"]},
                 "dish": {"type": ["string", "null"]},
                 "max_price": {"type": ["number", "null"]},
+                "veg": {"type": ["boolean", "null"]},
+                "min_rating": {"type": ["number", "null"]},
+                "max_eta": {"type": ["integer", "null"], "description": "Delivery ETA limit in minutes"},
             },
         },
     },
@@ -125,6 +128,47 @@ EXACT_MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
 ]
+
+
+def _obj(properties: dict[str, str], required: list[str]) -> dict[str, Any]:
+    return {"type": "object",
+            "properties": {name: {"type": kind.split("|")} for name, kind in properties.items()},
+            "required": required}
+
+
+def _rows(item: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "object", "properties": {"results": {"type": "array", "items": item}},
+            "required": ["results"]}
+
+
+_ORDER = _obj({"order_id": "string", "restaurant_id": "string", "restaurant_name": "string",
+               "items": "array", "subtotal": "number", "eta_minutes": "number",
+               "requested_address": "string", "status": "string", "status_history": "array"},
+              ["order_id", "status", "items", "subtotal"])
+_CART = _obj({"restaurant_id": "string|null", "restaurant_name": "string|null", "items": "array",
+              "subtotal": "number", "requires_reconfirmation": "boolean"},
+             ["items", "subtotal", "requires_reconfirmation"])
+
+OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
+    "search_restaurants": _rows(_obj({"id": "string", "name": "string", "rating": "number",
+                                      "eta_minutes": "number", "matching_dishes": "array"},
+                                     ["id", "name", "rating"])),
+    "get_menu": _rows(_obj({"id": "string", "restaurant_id": "string", "name": "string",
+                            "veg_type": "string", "jain_friendly": "boolean", "spice_level": "integer",
+                            "allergens": "array", "price": "number", "prep_minutes": "integer"},
+                           ["id", "name", "price", "veg_type", "allergens"])),
+    "add_to_cart": _CART,
+    "view_cart": _CART,
+    "preview_order": _obj({"confirmation_id": "string", "items": "array", "subtotal": "number",
+                           "eta_minutes": "number", "expires_at": "number",
+                           "requires_reconfirmation": "boolean", "budget": "number|null",
+                           "over_budget": "boolean", "budget_warning": "string|null"},
+                          ["confirmation_id", "items", "subtotal", "eta_minutes",
+                           "requires_reconfirmation", "over_budget"]),
+    "place_order": _ORDER,
+    "track_order": _ORDER,
+    "cancel_order": _ORDER,
+}
 
 
 def _get_city_centroid(city: str) -> tuple[float, float]:
@@ -236,6 +280,32 @@ def authenticate_bearer(authorization: str | None) -> dict[str, Any]:
     return user
 
 
+def filter_restaurants(
+    restaurants: list[dict[str, Any]],
+    *,
+    veg: bool | None = None,
+    min_rating: float | None = None,
+    max_eta: int | None = None,
+    max_price: float | None = None,
+) -> list[dict[str, Any]]:
+    """Filter by veg options, rating, dish price and delivery ETA (prep + distance travel)."""
+    kept = []
+    for restaurant in restaurants:
+        if min_rating is not None and float(restaurant["rating"]) < float(min_rating):
+            continue
+        dishes = tools_get_menu(restaurant_id=restaurant["id"], max_price=max_price)
+        if veg:
+            dishes = [d for d in dishes if d["veg_type"] == "veg"]
+        if not dishes:
+            continue
+        _, travel = compute_distance_travel_minutes(restaurant)
+        eta = travel + min(int(d["prep_minutes"]) for d in dishes)
+        if max_eta is not None and eta > int(max_eta):
+            continue
+        kept.append({**restaurant, "eta_minutes": eta})
+    return kept
+
+
 # --- Per-user tool implementations ---
 
 
@@ -248,34 +318,52 @@ def tool_search_restaurants(
     max_price_band: int | None = None,
     dish: str | None = None,
     max_price: float | None = None,
+    veg: bool | None = None,
+    min_rating: float | None = None,
+    max_eta: int | None = None,
 ) -> list[dict[str, Any]]:
     if not dish or not dish.strip():
-        return tools_search_restaurants(
+        rows = tools_search_restaurants(
             city=city, cuisine=cuisine, is_open=is_open, max_price_band=max_price_band
         )
+        return filter_restaurants(
+            rows, veg=veg, min_rating=min_rating, max_eta=max_eta, max_price=max_price
+        )
 
+    # For a dish search, the saved budget is the price limit unless the user gives one.
+    limit = max_price if max_price is not None else user["profile"].get("budget")
     words = dish.lower().replace("biriyani", "biryani").replace("briyani", "biryani").split()
     found: list[dict[str, Any]] = []
-    for restaurant in tools_search_restaurants(
-        city=city or user["profile"].get("city"),
-        cuisine=cuisine,
-        is_open=True,
-        max_price_band=max_price_band,
+    for restaurant in filter_restaurants(
+        tools_search_restaurants(
+            city=city or user["profile"].get("city"),
+            cuisine=cuisine,
+            is_open=True,
+            max_price_band=max_price_band,
+        ),
+        min_rating=min_rating,
     ):
+        _, travel = compute_distance_travel_minutes(restaurant)
         matches = []
-        for item in tools_get_menu(restaurant_id=restaurant["id"], max_price=max_price):
+        for item in tools_get_menu(restaurant_id=restaurant["id"], max_price=limit):
             if not all(word in item["name"].lower() for word in words):
+                continue
+            if veg and item["veg_type"] != "veg":
+                continue
+            if max_eta is not None and travel + int(item["prep_minutes"]) > int(max_eta):
                 continue
             try:
                 validate_diet_and_allergens(user["profile"], [item])
             except ValueError:
                 continue
-            matches.append({k: item[k] for k in ("id", "name", "price", "veg_type", "spice_level")})
+            row = {k: item[k] for k in ("id", "name", "price", "veg_type", "spice_level")}
+            matches.append({**row, "eta_minutes": travel + int(item["prep_minutes"])})
         if matches:
             found.append({
                 "id": restaurant["id"],
                 "name": restaurant["name"],
                 "rating": restaurant["rating"],
+                "eta_minutes": min(m["eta_minutes"] for m in matches),
                 "matching_dishes": matches[:3],
             })
     found.sort(key=lambda r: r["rating"], reverse=True)
@@ -476,6 +564,13 @@ def tool_preview_order(
     )
     preview["restaurant_name"] = restaurant["name"]
     preview["reconfirmation_threshold"] = RECONFIRMATION_THRESHOLD
+    budget = user["profile"].get("budget")
+    over = budget is not None and subtotal > float(budget)
+    preview["budget"] = budget
+    preview["over_budget"] = over
+    preview["budget_warning"] = (
+        f"This order (₹{subtotal}) is above your default budget of ₹{budget:g}." if over else None
+    )
     return preview
 
 
@@ -620,7 +715,7 @@ def _handle_jsonrpc_message(
     if method == "tools/list":
         return _jsonrpc_ok(
             req_id,
-            {"tools": [{**t, "outputSchema": {"type": "object"}} for t in EXACT_MCP_TOOLS]},
+            {"tools": [{**t, "outputSchema": OUTPUT_SCHEMAS[t["name"]]} for t in EXACT_MCP_TOOLS]},
         )
 
     if method == "tools/call":
@@ -645,7 +740,6 @@ def _handle_jsonrpc_message(
                 req_id,
                 {
                     "content": [{"type": "text", "text": str(exc)}],
-                    "structuredContent": {"error": str(exc)},
                     "isError": True,
                 },
             )

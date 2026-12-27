@@ -15,7 +15,7 @@ from backend.tools import (
 )
 from backend.security import route_prompt_score
 from backend import repo, persistence
-from backend.mcp_server import mcp_router, authenticate_bearer
+from backend.mcp_server import mcp_router, authenticate_bearer, filter_restaurants
 from backend.chat_service import stream_chat_events
 
 app = FastAPI(title="Twiggy Genie API - Production")
@@ -165,9 +165,16 @@ def api_search_restaurants(
     cuisine: str | None = None,
     is_open: bool | None = None,
     max_price_band: int | None = None,
+    veg: bool | None = None,
+    min_rating: float | None = None,
+    max_eta: int | None = None,
+    max_price: float | None = None,
 ) -> list[dict[str, Any]]:
-    return search_restaurants(
+    rows = search_restaurants(
         city=city, cuisine=cuisine, is_open=is_open, max_price_band=max_price_band
+    )
+    return filter_restaurants(
+        rows, veg=veg, min_rating=min_rating, max_eta=max_eta, max_price=max_price
     )
 
 

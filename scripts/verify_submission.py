@@ -40,6 +40,7 @@ REQUIRED_FILES = (
     "tests/test_chat_reply.py",
     "tests/test_order_and_profile.py",
     "tests/test_dish_search.py",
+    "tests/test_filters_budget_schema.py",
     "scripts/verify_submission.py",
 )
 
@@ -66,6 +67,7 @@ ALLOWED_TEST_FILES = {
     "test_chat_reply.py",
     "test_order_and_profile.py",
     "test_dish_search.py",
+    "test_filters_budget_schema.py",
 }
 
 STRAY_SUFFIXES = (".tmp", ".bak", ".orig", ".log", ".swp")

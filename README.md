@@ -132,13 +132,6 @@ Evaluations run against the intent benchmark suite (`intents.json`) using the st
 
 ---
 
-## Known Limitations
-- LLM inference latency varies based on NVIDIA API availability and rate limits (< 40 requests per minute).
-- Currency and pricing are fixed to INR (₹) as defined in the static catalog.
-- Simulated orders do not execute real financial transactions.
-
----
-
 ## AI Usage Log
 - **Claude:** Used for code review, architectural guidance, and debugging fixes.
 - **Gemini CLI:** Used as the interactive AI agent for codebase navigation, testing, and implementation.
@@ -160,6 +153,9 @@ Evaluations run against the intent benchmark suite (`intents.json`) using the st
 - An external MCP client sets the large-order flag itself, so the server
   cannot verify that a human agreed.
 - Replies can take 30 seconds or more.
+- LLM inference latency varies based on NVIDIA API availability and rate limits (< 40 requests per minute).
+- Currency and pricing are fixed to INR (₹) as defined in the static catalog.
+- Simulated orders do not execute real financial transactions.
 
 ## Connecting with MCP Inspector
 Transport: Streamable HTTP. URL:
@@ -175,3 +171,10 @@ Add a custom header `Authorization` with value `Bearer <token>`.
 - Live order tracking over SSE or WebSocket.
 - Preference memory from past orders.
 - Monitoring, structured logs, CI tests and database backups.
+
+## Search filters and budget
+`search_restaurants` and `GET /restaurants` accept `city`, `cuisine`, `is_open`,
+`max_price_band`, `max_price`, `veg`, `min_rating` and `max_eta` (prep time plus
+distance-based travel). The saved budget is the default price limit for dish
+search, and `preview_order` returns a warning when an order is above it.
+Streaming (G1) is partial: replies arrive in blocks, not word by word.

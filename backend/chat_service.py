@@ -134,7 +134,7 @@ def stream_chat_events(
         f"add it with add_to_cart, then say what you added and offer to preview. 'For two' means quantity 2. "
         f"Ask one question, and add nothing, only when no food, meal or cuisine is given.\n"
         f"Search only in city {city}. When a dish is named, call search_restaurants with dish (and max_price) "
-        f"and add from matching_dishes. An empty result means no open restaurant in {city} has that dish: "
+        f"and add from matching_dishes. An empty result means no open restaurant in {city} has that dish within the price and safety limits: "
         f"say that plainly and suggest a similar food; do not keep searching. If the named restaurant or item does not exist, say so and offer the "
         f"best match by name and price. If nothing fits, say so and offer one alternative.\n"
         f"If the order would exceed ₹2,000, say that it is above ₹2,000 before adding it.\n"
@@ -161,6 +161,10 @@ def stream_chat_events(
                  for i in tool_view_cart(user)["items"]]
     recent = [{"order_id": o["order_id"], "status": o["status"]}
               for o in persistence.list_orders_for_user(user["user_id"])[:3]]
+    system_prompt += (
+        f"\nDefault budget: {profile.get('budget')}. Unless the user gives another limit, pick food within it, "
+        f"and tell the user when the preview has a budget_warning. Use max_eta for delivery time limits."
+    )
     system_prompt += (
         f"\nCurrent cart right now: {json.dumps(live_cart)}. Never list items that are not in it."
         f"\nRecent orders, newest first: {json.dumps(recent)}. For track or cancel without an ID, use the newest."
