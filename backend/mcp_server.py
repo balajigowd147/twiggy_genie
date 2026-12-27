@@ -171,6 +171,25 @@ OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
 }
 
 
+def _portable(schema: Any) -> Any:
+    """Write "type": [a, b] as a single type or anyOf, which more MCP clients accept."""
+    if isinstance(schema, list):
+        return [_portable(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out = {key: _portable(value) for key, value in schema.items() if key != "type"}
+    kind = schema.get("type")
+    if isinstance(kind, list):
+        if len(kind) == 1:
+            out["type"] = kind[0]
+        else:
+            out["anyOf"] = [{"type": k, **({"items": {}} if k == "array" else {})} for k in kind]
+    elif kind is not None:
+        # a property that is itself named "type" is a schema, not a type keyword
+        out["type"] = _portable(kind)
+    return out
+
+
 def _get_city_centroid(city: str) -> tuple[float, float]:
     key = city.strip().lower()
     if key not in _CITY_CENTROIDS_CACHE:
@@ -715,7 +734,8 @@ def _handle_jsonrpc_message(
     if method == "tools/list":
         return _jsonrpc_ok(
             req_id,
-            {"tools": [{**t, "outputSchema": OUTPUT_SCHEMAS[t["name"]]} for t in EXACT_MCP_TOOLS]},
+            {"tools": [{**t, "inputSchema": _portable(t["inputSchema"]),
+                        "outputSchema": _portable(OUTPUT_SCHEMAS[t["name"]])} for t in EXACT_MCP_TOOLS]},
         )
 
     if method == "tools/call":
