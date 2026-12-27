@@ -156,6 +156,17 @@ def stream_chat_events(
             f"subtotal ₹{pending['subtotal']}."
         )
 
+    # Give the model the real state, so it does not rebuild it from old chat text.
+    live_cart = [{"dish_id": i["dish_id"], "name": i["name"], "quantity": i["quantity"], "price": i["price"]}
+                 for i in tool_view_cart(user)["items"]]
+    recent = [{"order_id": o["order_id"], "status": o["status"]}
+              for o in persistence.list_orders_for_user(user["user_id"])[:3]]
+    system_prompt += (
+        f"\nCurrent cart right now: {json.dumps(live_cart)}. Never list items that are not in it."
+        f"\nRecent orders, newest first: {json.dumps(recent)}. For track or cancel without an ID, use the newest."
+        f"\nNever suggest food that breaks the user's diet ({profile.get('diet')}) or allergens."
+    )
+
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     if history:
         for h in history:
@@ -300,7 +311,15 @@ def stream_chat_events(
     current_cart = tool_view_cart(user)
     if not replied:
         # The model ran out of steps or returned no text: never leave the user with nothing.
-        if current_cart["items"]:
+        shown = persistence.latest_pending_preview(user["user_id"], time.time())
+        if shown and float(shown["created_at"]) >= turn_started:
+            # A preview was made but not described: show it with the right confirmation words.
+            lines = "\n".join(f"- **{i['name']}** x {i['quantity']}" for i in shown["items"])
+            ask = (f"This is above ₹2,000. Type **{_LARGE_YES}** to place it."
+                   if shown["requires_reconfirmation"] else "Say **yes** to place it.")
+            fallback = (f"Order preview:\n{lines}\n**Total: ₹{shown['subtotal']}**, "
+                        f"ETA {shown['eta_minutes']} min\n{ask}")
+        elif current_cart["items"]:
             lines = "\n".join(f"- **{i['name']}** x {i['quantity']}" for i in current_cart["items"])
             fallback = f"Your cart now has:\n{lines}\n**Total: ₹{current_cart['subtotal']}**\nShall I preview the order?"
         else:
