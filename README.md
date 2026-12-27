@@ -143,3 +143,35 @@ Evaluations run against the intent benchmark suite (`intents.json`) using the st
 - **Claude:** Used for code review, architectural guidance, and debugging fixes.
 - **Gemini CLI:** Used as the interactive AI agent for codebase navigation, testing, and implementation.
 - **NVIDIA Nemotron (`nvidia/nemotron-3.5-lightning-30b-a3b`):** Used as the primary LLM model powering the chat assistant in `backend/chat_service.py`.
+
+## Safety guardrails (enforced in code)
+1. Saved allergens are never added to the cart.
+2. The user's diet is never broken.
+3. Orders above ₹2,000 need an extra confirmation.
+4. Ordering needs a valid, unexpired, single-use confirmation id;
+   in chat it also needs a later, clear yes.
+5. Restaurant descriptions are not sent to the chat model, and are
+   sanitised in search results.
+
+## Known limitations
+- A dish blocked by diet or allergy may be reported as unavailable.
+- The model's text can misstate a price before preview. The cart panel
+  and order preview show the server's figures.
+- An external MCP client sets the large-order flag itself, so the server
+  cannot verify that a human agreed.
+- Replies can take 30 seconds or more.
+
+## Connecting with MCP Inspector
+Transport: Streamable HTTP. URL:
+https://twiggy-balaji.eastasia.cloudapp.azure.com/mcp
+Add a custom header `Authorization` with value `Bearer <token>`.
+
+## Future enhancements
+- Move from SQLite to PostgreSQL to run several app servers.
+- Redis for menu caching and rate limiting.
+- Automatic fallback across model providers (today: retries, plus an
+  optional FALLBACK_MODEL).
+- Token-by-token streaming and faster replies.
+- Live order tracking over SSE or WebSocket.
+- Preference memory from past orders.
+- Monitoring, structured logs, CI tests and database backups.
